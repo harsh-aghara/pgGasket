@@ -7,4 +7,8 @@ coverage/
 *.log
 .env
 .env.*
-
+.agents
+.claude
+.cursor
+.windsurf
+AGENTS.md
