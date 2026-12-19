@@ -1,11 +1,11 @@
 export interface LeakInfo {
-	/** Unique checkout identifier. */
+	// Unique checkout identifier.
 	id: number;
-	/** Milliseconds the checkout has been held so far. */
+	// Milliseconds the checkout has been held so far.
 	held: number;
-	/** Configured leak threshold in milliseconds. */
+	// Configured leak threshold in milliseconds.
 	threshold: number;
-	/** Formatted stack trace if sampled and available. */
+	// Formatted stack trace if sampled and available.
 	stack?: string;
 	/** Current pool connection counts. */
 	pool: {
@@ -20,13 +20,13 @@ export type WarningLogger =
 	| { warn: (message: string, ...args: unknown[]) => unknown };
 
 export interface GasketOptions {
-	/** Milliseconds a checkout may be held before a warning. Default: 5000. */
+	// Milliseconds a checkout may be held before a warning. Default: 5000.
 	threshold?: number;
-	/** Fraction of checkout stacks to capture. Default: 1. */
+	// Fraction of checkout stacks to capture. Default: 1.
 	sampleRate?: number;
-	/** Custom logger or function for warning messages, or false to suppress text warnings. Default: console.warn. */
+	// Custom logger or function for warning messages, or false to suppress text warnings. Default: console.warn.
 	logger?: WarningLogger | false;
-	/** Optional callback invoked with structured data when a connection leak is detected. */
+	// Optional callback invoked with structured data when a connection leak is detected.
 	onLeak?: (info: LeakInfo) => void;
 }
 
@@ -68,7 +68,7 @@ const runtimeDiagnostics = new Set<string>();
 const MAX_TIMER_DELAY = 2_147_483_647;
 const MAX_ENTRIES = 1_000;
 
-/** Wrap a node-postgres-compatible pool and warn about long-held checkouts. */
+// Wrap a node-postgres-compatible pool and warn about long-held checkouts.
 export function wrapPool<T extends object>(
 	pool: T,
 	options?: GasketOptions
