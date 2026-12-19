@@ -30,14 +30,14 @@ export interface GasketOptions {
 	onLeak?: (info: LeakInfo) => void;
 }
 
-type Release = (this: unknown, ...args: unknown[]) => unknown;
+type Callable = (this: unknown, ...args: unknown[]) => unknown;
 type ConnectCallback = (
 	error: unknown,
 	client?: ClientLike,
-	done?: Release
+	done?: Callable
 ) => unknown;
-type PoolLike = Record<PropertyKey, unknown> & { connect: Release };
-type ClientLike = { release?: Release };
+type PoolLike = Record<PropertyKey, unknown> & { connect: Callable };
+type ClientLike = { release?: Callable };
 type StackHolder = { stack?: unknown };
 type Entry = {
 	id: number;
@@ -109,7 +109,7 @@ export function wrapPool<T extends object>(
 
 	const config = resolveOptions(options);
 	const state = createState(rawPool, config);
-	const methods = new Map<PropertyKey, Release>();
+	const methods = new Map<PropertyKey, Callable>();
 	// eslint-disable-next-line prefer-const
 	let proxy: T & PoolLike;
 
@@ -123,24 +123,23 @@ export function wrapPool<T extends object>(
 			config.sampleRate > 0 &&
 			(config.sampleRate >= 1 || Math.random() < config.sampleRate);
 		const holder = sampled ? captureStack(connect) : undefined;
-		const rawConnect = Reflect.get(rawPool, 'connect', rawPool) as Release;
+		const rawConnect = Reflect.get(rawPool, 'connect', rawPool) as Callable;
 
 		if (callback) {
-			const callbackArgs = args.slice();
-			callbackArgs[0] = function gasketCallback(
+			args[0] = function gasketCallback(
 				error: unknown,
 				client?: ClientLike,
-				done?: Release
+				done?: Callable
 			): unknown {
 				if (error || !client) return callback(error, client, done);
 				const hooked = instrument(client, holder, state);
-				return callback(error, client, hooked || done);
+				return callback(error, client, hooked ?? done);
 			};
 			// The real call is intentionally outside every pg-gasket guard.
 			return Reflect.apply(
 				rawConnect,
 				this === proxy || this == null ? rawPool : this,
-				callbackArgs
+				args
 			);
 		}
 
@@ -157,7 +156,7 @@ export function wrapPool<T extends object>(
 
 	const end = function gasketEnd(this: unknown, ...args: unknown[]): unknown {
 		cleanupState(state);
-		const rawEnd = Reflect.get(rawPool, 'end', rawPool) as Release;
+		const rawEnd = Reflect.get(rawPool, 'end', rawPool) as Callable;
 		const result = Reflect.apply(
 			rawEnd,
 			this === proxy || this == null ? rawPool : this,
@@ -190,7 +189,7 @@ export function wrapPool<T extends object>(
 					this: unknown,
 					...args: unknown[]
 				): unknown {
-					const current = Reflect.get(target, property, target) as Release;
+					const current = Reflect.get(target, property, target) as Callable;
 					const result = Reflect.apply(
 						current,
 						this === proxy || this == null ? target : this,
@@ -317,7 +316,7 @@ function instrument(
 	client: ClientLike,
 	holder: StackHolder | undefined,
 	state: State
-): Release | undefined {
+): Callable | undefined {
 	try {
 		const release = client.release;
 		if (typeof release !== 'function')
@@ -328,7 +327,7 @@ function instrument(
 
 		// eslint-disable-next-line prefer-const
 		let id: number | undefined;
-		const hookedRelease: Release = function gasketRelease(
+		const hookedRelease: Callable = function gasketRelease(
 			this: unknown,
 			...args: unknown[]
 		): unknown {
