@@ -35,6 +35,46 @@ test('passes a rejected connect error through by identity', async () => {
 	);
 });
 
+test('passes non-thenable connect results through unchanged', () => {
+	const release = () => {};
+	const client = { release };
+	for (const expected of [client, { then: true }, null, undefined]) {
+		const pool = {
+			connect() {
+				return expected;
+			}
+		};
+		assert.equal(wrapPool(pool).connect(), expected);
+	}
+	assert.equal(client.release, release);
+});
+
+test('returns the original connect result when reading then throws', () => {
+	const messages = [];
+	console.warn = (message) => messages.push(message);
+	const client = {
+		get then() {
+			throw new TypeError('Cannot access then');
+		}
+	};
+	const proxy = new Proxy(
+		{},
+		{
+			get(target, key) {
+				if (key === 'then') throw new Error('Cannot access then');
+				return Reflect.get(target, key);
+			}
+		}
+	);
+	for (const result of [client, proxy]) {
+		const pool = wrapPool({ connect: () => result });
+		assert.equal(pool.connect(), result);
+	}
+	assert.deepEqual(messages, [
+		'pg-gasket: internal then inspection failure (TypeError)'
+	]);
+});
+
 test('returns a frozen client without making a timer when release cannot be hooked', async () => {
 	const client = Object.freeze({ release() {} });
 	const messages = [];

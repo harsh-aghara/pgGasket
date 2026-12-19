@@ -147,11 +147,21 @@ export function wrapPool<T extends object>(
 			rawConnect,
 			this === proxy || this == null ? rawPool : this,
 			args
-		) as Promise<ClientLike>;
-		return result.then((client) => {
-			instrument(client, holder, state);
-			return client;
-		});
+		) as PromiseLike<ClientLike> | null | undefined;
+		let then;
+		try {
+			then = result?.then;
+		} catch (error) {
+			runtimeDiagnostic('then inspection', error);
+			return result;
+		}
+		if (typeof then !== 'function') return result;
+		return Reflect.apply(then, result, [
+			(client: ClientLike) => {
+				instrument(client, holder, state);
+				return client;
+			}
+		]);
 	};
 
 	const end = function gasketEnd(this: unknown, ...args: unknown[]): unknown {
