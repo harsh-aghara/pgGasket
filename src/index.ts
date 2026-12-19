@@ -251,11 +251,11 @@ function resolveOptions(options: GasketOptions | undefined): ResolvedConfig {
 	}
 	if (
 		typeof options.sampleRate !== 'number' ||
-		Number.isNaN(options.sampleRate)
+		!Number.isFinite(options.sampleRate)
 	) {
 		if (options.sampleRate !== undefined)
 			configurationDiagnostic(
-				'sampleRate must be a number; 1 was used',
+				'sampleRate must be a finite number; 1 was used',
 				activeLogger
 			);
 	} else if (options.sampleRate < 0 || options.sampleRate > 1) {
@@ -282,7 +282,7 @@ function resolveOptions(options: GasketOptions | undefined): ResolvedConfig {
 		} else {
 			configurationDiagnostic(
 				'onLeak must be a function; it was ignored',
-				config.logger
+				activeLogger
 			);
 		}
 	}
