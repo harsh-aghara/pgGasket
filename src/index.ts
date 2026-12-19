@@ -465,15 +465,7 @@ function captureStack(
 ): StackHolder | undefined {
 	try {
 		const holder: StackHolder = {};
-		const errorWithCapture = Error as ErrorConstructor & {
-			captureStackTrace?: (
-				target: object,
-				constructorOpt?: (...args: unknown[]) => unknown
-			) => void;
-		};
-		if (typeof errorWithCapture.captureStackTrace === 'function')
-			errorWithCapture.captureStackTrace(holder, boundary);
-		else holder.stack = new Error().stack;
+		Error.captureStackTrace(holder, boundary);
 		return holder;
 	} catch (error) {
 		runtimeDiagnostic('stack capture', error);

@@ -99,6 +99,29 @@ test('returns a frozen client without making a timer when release cannot be hook
 	);
 });
 
+test('still warns and releases the client when stack capture is unavailable', async (t) => {
+	const messages = [];
+	console.warn = (message) => messages.push(message);
+	const timers = t.mock.method(globalThis, 'setTimeout');
+	const pool = wrapPool({ connect: async () => ({ release() {} }) });
+	const original = Error.captureStackTrace;
+	let checkout;
+	try {
+		Error.captureStackTrace = undefined;
+		checkout = pool.connect();
+	} finally {
+		Error.captureStackTrace = original;
+	}
+	const client = await checkout;
+	const fireTimer = timers.mock.calls[0].arguments[0];
+	fireTimer();
+	client.release();
+	assert.match(messages[0], /internal stack capture failure/);
+	assert.match(messages[1], /possible connection leak/);
+	assert.match(messages[1], /stack: unavailable/);
+	assert.match(messages[2], /released after/);
+});
+
 test('a throwing console never changes a client release result', async () => {
 	console.warn = () => {
 		throw new Error('closed output');
