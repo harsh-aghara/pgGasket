@@ -337,7 +337,6 @@ function instrument(
 		if (descriptor && descriptor.writable === false)
 			throw new TypeError('client.release is not writable');
 
-		// eslint-disable-next-line prefer-const
 		let id: number | undefined;
 		const hookedRelease: Callable = function gasketRelease(
 			this: unknown,
@@ -360,14 +359,20 @@ function instrument(
 				);
 			return result;
 		};
-		if (
-			!Reflect.set(client, 'release', hookedRelease) ||
-			client.release !== hookedRelease
-		) {
-			throw new TypeError('client.release cannot be replaced');
+		try {
+			if (
+				!Reflect.set(client, 'release', hookedRelease) ||
+				client.release !== hookedRelease
+			) {
+				throw new TypeError('client.release cannot be replaced');
+			}
+			id = register(state, client, holder);
+			return id === undefined ? undefined : hookedRelease;
+		} finally {
+			// Only undo our own hook if tracking failed or was skipped.
+			if (id === undefined && client.release === hookedRelease)
+				Reflect.set(client, 'release', release);
 		}
-		id = register(state, client, holder);
-		return client.release;
 	} catch (error) {
 		runtimeDiagnostic('checkout instrumentation', error);
 		return undefined;
@@ -400,8 +405,8 @@ function register(
 		warned: false
 	};
 	state.entries.set(id, entry);
-	state.clients.set(client, id);
 	try {
+		state.clients.set(client, id);
 		entry.timer = setTimeout(
 			() => reportLeak(state, id),
 			state.config.threshold
@@ -409,9 +414,9 @@ function register(
 		const timerWithUnref = entry.timer as unknown as { unref?: () => unknown };
 		if (typeof timerWithUnref.unref === 'function') timerWithUnref.unref();
 	} catch (error) {
-		state.entries.delete(id);
-		state.clients.delete(client);
+		clearEntry(state, id);
 		runtimeDiagnostic('timer creation', error);
+		return undefined;
 	}
 	return id;
 }

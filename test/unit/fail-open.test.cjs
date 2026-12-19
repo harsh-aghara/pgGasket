@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { performance: nodePerformance } = require('node:perf_hooks');
 const { afterEach, test } = require('node:test');
 const { wrapPool } = require('../../dist/cjs/index.js');
 
@@ -97,6 +98,68 @@ test('returns a frozen client without making a timer when release cannot be hook
 	assert.ok(
 		messages.some((message) => /checkout instrumentation/.test(message))
 	);
+});
+
+test('restores release if registration throws after installing the hook', async (t) => {
+	const release = () => 123;
+	const client = { release };
+	const pool = wrapPool({ connect: () => Promise.resolve(client) });
+	t.mock.method(nodePerformance, 'now', () => {
+		throw new Error('clock unavailable');
+	});
+	const checkedOut = await pool.connect();
+	assert.equal(checkedOut, client);
+	assert.equal(checkedOut.release, release);
+	assert.equal(checkedOut.release(), 123);
+});
+
+test('cancels a failed timer and restores both release paths', (t) => {
+	const release = () => 123;
+	const client = { release };
+	const timer = {
+		unref() {
+			throw new Error('unref failed');
+		}
+	};
+	t.mock.method(globalThis, 'setTimeout', () => timer);
+	const clear = t.mock.method(globalThis, 'clearTimeout', () => {});
+	const pool = wrapPool({
+		connect: (callback) => callback(null, client, release)
+	});
+	pool.connect((error, checkedOut, done) => {
+		assert.ifError(error);
+		assert.equal(checkedOut.release, release);
+		assert.equal(done, release);
+		assert.equal(done(), 123);
+	});
+	assert.equal(clear.mock.calls[0].arguments[0], timer);
+});
+
+test('callback done clears tracking even when a third release read would throw', async () => {
+	let reads = 0;
+	const release = () => 123;
+	const client = new Proxy(
+		{ release },
+		{
+			get(target, key) {
+				if (key === 'release' && ++reads === 3)
+					throw new Error('unexpected release read');
+				return Reflect.get(target, key);
+			}
+		}
+	);
+	const leaks = [];
+	const pool = wrapPool(
+		{ connect: (callback) => callback(null, client, release) },
+		{ threshold: 1, logger: false, onLeak: (info) => leaks.push(info) }
+	);
+	pool.connect((error, checkedOut, done) => {
+		assert.ifError(error);
+		assert.equal(checkedOut, client);
+		assert.equal(done(), 123);
+	});
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.equal(leaks.length, 0);
 });
 
 test('still warns and releases the client when stack capture is unavailable', async (t) => {
