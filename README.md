@@ -114,7 +114,7 @@ stack:
 pool: total=10, idle=0, waiting=3
 ```
 
-When the connection is finally returned to the pool, a resolution note is logged:
+After a leak warning, pg-gasket logs one follow-up when `client.release()` or `done()` returns normally with `undefined`, as in `pg`. It skips the note if the call throws or returns a custom value such as a promise.
 
 ```
 pg-gasket: checkout 1 released after 5230ms

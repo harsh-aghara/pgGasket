@@ -45,7 +45,69 @@ test('warns once with a consumer stack and writes a late-release note', async ()
 	assert.doesNotMatch(warnings[0], /gasketConnect/);
 	client.release();
 	assert.equal(warnings.length, 2);
-	assert.match(warnings[1], /released after/);
+	assert.match(warnings[1], /^pg-gasket: checkout 1 released after \d+ms$/);
+	assert.throws(() => client.release(), /Release called on client/);
+	assert.equal(warnings.length, 2);
+});
+
+test('does not report a late release when the original release throws', async () => {
+	captureWarnings();
+	const failure = new Error('release failed');
+	const client = {
+		release() {
+			throw failure;
+		}
+	};
+	const pool = wrapPool({ connect: async () => client }, { threshold: 5 });
+	const checkedOut = await pool.connect();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.match(warnings[0], /possible connection leak/);
+	assert.throws(
+		() => checkedOut.release(),
+		(error) => error === failure
+	);
+	assert.equal(warnings.length, 1);
+});
+
+test('cancels the checkout timer even if release throws before the threshold', async (t) => {
+	captureWarnings();
+	const timer = { unref() {} };
+	t.mock.method(globalThis, 'setTimeout', () => timer);
+	const clear = t.mock.method(globalThis, 'clearTimeout', () => {});
+	const client = {
+		release() {
+			throw new Error('release failed');
+		}
+	};
+	const pool = wrapPool({ connect: async () => client });
+	const checkedOut = await pool.connect();
+	assert.throws(() => checkedOut.release(), /release failed/);
+	assert.equal(clear.mock.calls.length, 1);
+	assert.equal(clear.mock.calls[0].arguments[0], timer);
+	assert.deepEqual(warnings, []);
+});
+
+test('does not report a promise returned by done as a completed release', async () => {
+	captureWarnings();
+	const failure = new Error('release failed');
+	let result;
+	const client = {
+		release() {
+			result = Promise.reject(failure);
+			return result;
+		}
+	};
+	const pool = wrapPool(
+		{ connect: (callback) => callback(null, client, client.release) },
+		{ threshold: 5 }
+	);
+	const done = pool.connect((error, checkedOut, release) => release);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.match(warnings[0], /possible connection leak/);
+	const returned = done();
+	await assert.rejects(returned, (error) => error === failure);
+	assert.equal(returned, result);
+	assert.equal(warnings.length, 1);
 });
 
 test('does not track pool.query internal checkouts', async () => {
@@ -132,19 +194,22 @@ test('warns when re-wrapping an already wrapped pool with new options', () => {
 
 test('routes warnings to a custom function logger', async () => {
 	captureWarnings();
+	const raw = new MockPool();
 	const customLogs = [];
-	const pool = wrapPool(new MockPool(), {
+	const pool = wrapPool(raw, {
 		threshold: 5,
-		logger: (msg) => customLogs.push(msg)
+		logger: (msg) => customLogs.push({ msg, released: raw.client.released })
 	});
 	const client = await pool.connect();
 	await new Promise((resolve) => setTimeout(resolve, 20));
 	assert.equal(warnings.length, 0);
 	assert.equal(customLogs.length, 1);
-	assert.match(customLogs[0], /possible connection leak/);
+	assert.match(customLogs[0].msg, /possible connection leak/);
+	assert.equal(customLogs[0].released, false);
 	client.release();
 	assert.equal(customLogs.length, 2);
-	assert.match(customLogs[1], /released after/);
+	assert.match(customLogs[1].msg, /released after/);
+	assert.equal(customLogs[1].released, true);
 });
 
 test('routes warnings to a custom object logger with a warn method', async () => {

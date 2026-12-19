@@ -341,12 +341,22 @@ function instrument(
 			this: unknown,
 			...args: unknown[]
 		): unknown {
+			let held: number | undefined;
 			try {
-				clearEntry(state, id);
+				const entry = clearEntry(state, id);
+				if (entry?.warned) held = elapsed(entry);
 			} catch (error) {
 				runtimeDiagnostic('release bookkeeping', error);
 			}
-			return Reflect.apply(release, this, args);
+
+			const result = Reflect.apply(release, this, args);
+			// Only pg's synchronous void return confirms release here.
+			if (held !== undefined && result === undefined)
+				safeWarn(
+					`pg-gasket: checkout ${id} released after ${held}ms`,
+					state.config.logger
+				);
+			return result;
 		};
 		if (
 			!Reflect.set(client, 'release', hookedRelease) ||
@@ -368,7 +378,7 @@ function register(
 	holder: StackHolder | undefined
 ): number | undefined {
 	const oldId = state.clients.get(client);
-	if (oldId) clearEntry(state, oldId, false);
+	if (oldId) clearEntry(state, oldId);
 	if (state.entries.size >= MAX_ENTRIES) {
 		if (!state.capped) {
 			state.capped = true;
@@ -404,11 +414,7 @@ function register(
 	return id;
 }
 
-function clearEntry(
-	state: State,
-	id: number | undefined,
-	emitLateNote = true
-): void {
+function clearEntry(state: State, id: number | undefined): Entry | undefined {
 	if (!id) return;
 	const entry = state.entries.get(id);
 	if (!entry) return;
@@ -416,11 +422,7 @@ function clearEntry(
 	if (state.clients.get(entry.client) === id)
 		state.clients.delete(entry.client);
 	if (entry.timer !== undefined) clearTimeout(entry.timer);
-	if (entry.warned && emitLateNote)
-		safeWarn(
-			`pg-gasket: checkout ${entry.id} released after ${elapsed(entry)}ms`,
-			state.config.logger
-		);
+	return entry;
 }
 
 function reportLeak(state: State, id: number): void {

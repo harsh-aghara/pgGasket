@@ -61,8 +61,8 @@ When a client is checked out, `pg-gasket` hooks its `release` function:
 1. **Identity Preservation:** The wrapper returns the exact `Client` instance provided by `pg`. No surrogate objects or client proxies are created.
 2. **Hooking `client.release`:** The client's own `release` property is wrapped with a function that:
    - Clears the pending leak timer and removes the entry from the registry.
-   - If the connection already triggered a leak warning, emits a late-release notification (`checkout X released after Yms`).
    - Forwards all arguments directly to the original release method via `Reflect.apply`.
+   - If the checkout triggered a leak warning, logs `checkout X released after Yms` only after the original method returns normally with `undefined`, as in `pg`. Errors and custom return values, including promises, pass through unchanged without a release note.
 3. **Double-Release Passthrough:** If an application calls `client.release()` multiple times, `pg-gasket` safely passes the second call through to `pg-pool`, preserving `pg-pool`'s native error (`Release called on client which has already been released to the pool`).
 4. **Callback Support:** For legacy callback patterns (`pool.connect((err, client, done) => ...)`), `done` is replaced with the hooked release function so that calling `done()` or `client.release()` triggers the same cleanup logic.
 

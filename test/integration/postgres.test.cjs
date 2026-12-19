@@ -36,6 +36,8 @@ test(
 				1
 			);
 			client.release();
+			assert.equal(messages.length, 2);
+			assert.match(messages[1], /^pg-gasket: checkout 1 released after \d+ms$/);
 			messages.length = 0;
 			await pool.query('select pg_sleep(0.05)');
 			assert.equal(messages.length, 0);
