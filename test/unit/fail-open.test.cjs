@@ -143,3 +143,77 @@ test('a throwing console never changes a client release result', async () => {
 	assert.equal(checkedOut.release(), 123);
 	assert.equal(released, true);
 });
+
+test('fulfilled async hooks produce no internal diagnostics', async (t) => {
+	const diagnostics = [];
+	console.warn = (message) => diagnostics.push(message);
+	const timers = t.mock.method(globalThis, 'setTimeout');
+	const events = [];
+	const pool = wrapPool(
+		{ connect: async () => ({ release() {} }) },
+		{
+			onLeak: async (info) => events.push(info.id),
+			logger: async (message) => events.push(message)
+		}
+	);
+	const client = await pool.connect();
+	const fireTimer = timers.mock.calls[0].arguments[0];
+	fireTimer();
+	client.release();
+	assert.equal(events[0], 1);
+	assert.match(events[1], /possible connection leak/);
+	assert.match(events[2], /released after/);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(diagnostics, []);
+});
+
+test('a pending onLeak does not delay warnings or release, even if it later rejects', async (t) => {
+	const messages = [];
+	console.warn = (message) => messages.push(message);
+	const timers = t.mock.method(globalThis, 'setTimeout');
+	let rejectHook;
+	const pending = new Promise((resolve, reject) => {
+		rejectHook = reject;
+	});
+	const pool = wrapPool(
+		{ connect: async () => ({ release() {} }) },
+		{ onLeak: () => pending }
+	);
+	const client = await pool.connect();
+	const fireTimer = timers.mock.calls[0].arguments[0];
+	fireTimer();
+	assert.match(messages[0], /possible connection leak/);
+	client.release();
+	assert.match(messages[1], /released after/);
+	rejectHook(new Error('monitoring offline'));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(messages.slice(2), [
+		'pg-gasket: internal onLeak callback failure (Error)'
+	]);
+});
+
+test('observes rejected function and object loggers and reports the failure once', async (t) => {
+	const diagnostics = [];
+	console.warn = (message) => diagnostics.push(message);
+	const timers = t.mock.method(globalThis, 'setTimeout');
+	const messages = [];
+	async function warn(message) {
+		messages.push(message);
+		throw new Error('logger offline');
+	}
+	for (const logger of [warn, { warn }]) {
+		const pool = wrapPool(
+			{ connect: async () => ({ release() {} }) },
+			{ logger, onLeak: async () => {} }
+		);
+		const client = await pool.connect();
+		const fireTimer = timers.mock.calls.at(-1).arguments[0];
+		fireTimer();
+		client.release();
+	}
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(messages.length, 4);
+	assert.deepEqual(diagnostics, [
+		'pg-gasket: internal warning output failure (Error)'
+	]);
+});

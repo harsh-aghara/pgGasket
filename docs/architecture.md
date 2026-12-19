@@ -73,7 +73,7 @@ When a client is checked out, `pg-gasket` hooks its `release` function:
 Stack traces are invaluable for diagnosing leak origins, but formatting stack frames is computationally expensive. `pg-gasket` optimizes stack capture using V8 engine capabilities:
 
 1. **Boundary Clipping:** Checkout stacks are captured using `Error.captureStackTrace(holder, connect)`. Passing the `connect` wrapper as the constructor boundary ensures that internal `pg-gasket` frames are omitted. The top stack frame points directly to the application code where `pool.connect()` was called.
-2. **Lazy Evaluation:** V8 does not format the stack trace string at the time `Error.captureStackTrace` is called; it creates a lazy getter. `pg-gasket` only reads `holder.stack` inside the `warn()` callback when a leak actually occurs. Normal, healthy checkouts that release before the threshold incur **zero string formatting overhead**.
+2. **Lazy Evaluation:** V8 does not format the stack trace string at the time `Error.captureStackTrace` is called; it creates a lazy getter. `pg-gasket` only reads `holder.stack` inside the `reportLeak()` callback when a leak actually occurs. Normal, healthy checkouts that release before the threshold incur **zero string formatting overhead**.
 3. **Sampling:** For high-throughput applications, `sampleRate` (between `0` and `1`) allows fractional stack capture, preserving duration and pool metrics while minimizing memory usage.
 
 ---
@@ -84,7 +84,7 @@ Stack traces are invaluable for diagnosing leak origins, but formatting stack fr
 
 - **Defensive Error Handling:** Every phase of instrumentation (proxy traps, stack capture, timer creation, release hooking, warning output) is wrapped in `try/catch` boundaries.
 - **Diagnostic Logging:** Internal operational errors are caught and logged once via `runtimeDiagnostic()` using a deduplicated `Set` to prevent log floods.
-- **Throwing Logger Protection:** If a consumer-supplied `logger` or `onLeak` callback throws, the error is caught, and the underlying database operation (`connect` or `release`) completes normally.
+- **Callback failures:** Separate `try/catch` blocks isolate synchronous exceptions from `onLeak` and custom loggers so a failed hook cannot skip the text warning. `observeRejection()` attaches a rejection handler to returned promises and thenables. It routes failures through the same diagnostic categories without awaiting the result. `reportLeak()` stays synchronous.
 - **Frozen Object Handling:** If a client or pool has non-writable properties, `pg-gasket` logs a configuration diagnostic and returns the raw client without creating a timer.
 
 ---

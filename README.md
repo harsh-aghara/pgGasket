@@ -151,7 +151,7 @@ const pool = wrapPool(new Pool(), {
 		connectionLeakCounter.add(1, { pool_waiting: info.pool.waiting });
 
 		// Send structured event to Datadog or Pino
-		logger.warn(
+		return logger.warn(
 			{
 				event: 'database.connection_leak',
 				checkoutId: info.id,
@@ -165,6 +165,12 @@ const pool = wrapPool(new Pool(), {
 	}
 });
 ```
+
+### Async callbacks
+
+`onLeak`, a logger function, and a logger object's `warn` method can all return promises. pg-gasket calls each hook synchronously and handles rejected promises without waiting for them to settle. A pending `onLeak` promise leaves the text warning and client release free to proceed.
+
+Return the promise from your hook or `await` it inside an async hook. For example, use `onLeak: (info) => sendToMonitoring(info)`. If you start background work without returning or awaiting it, your code must handle any rejection. pg-gasket reports the first failure per category (`onLeak callback` or `warning output`) through `console.warn`.
 
 ---
 

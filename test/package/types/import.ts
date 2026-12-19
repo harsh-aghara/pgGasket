@@ -19,3 +19,8 @@ const pool = {
 
 const wrapped = wrapPool(pool, options);
 wrapped.tag.toUpperCase();
+
+// Both implicit return values and async callbacks must remain valid.
+const leaks: LeakInfo[] = [];
+wrapPool(pool, { onLeak: (info) => leaks.push(info) });
+wrapPool(pool, { onLeak: async (info) => leaks.push(info) });

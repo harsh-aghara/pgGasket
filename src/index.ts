@@ -390,7 +390,10 @@ function register(
 	state.entries.set(id, entry);
 	state.clients.set(client, id);
 	try {
-		entry.timer = setTimeout(() => warn(state, id), state.config.threshold);
+		entry.timer = setTimeout(
+			() => reportLeak(state, id),
+			state.config.threshold
+		);
 		const timerWithUnref = entry.timer as unknown as { unref?: () => unknown };
 		if (typeof timerWithUnref.unref === 'function') timerWithUnref.unref();
 	} catch (error) {
@@ -420,7 +423,7 @@ function clearEntry(
 		);
 }
 
-function warn(state: State, id: number): void {
+function reportLeak(state: State, id: number): void {
 	try {
 		const entry = state.entries.get(id);
 		if (!entry || entry.warned) return;
@@ -432,13 +435,14 @@ function warn(state: State, id: number): void {
 
 		if (typeof state.config.onLeak === 'function') {
 			try {
-				state.config.onLeak({
+				const result = state.config.onLeak({
 					id: entry.id,
 					held,
 					threshold: state.config.threshold,
 					stack,
 					pool: counts
 				});
+				observeRejection(result, 'onLeak callback');
 			} catch (error) {
 				runtimeDiagnostic('onLeak callback', error);
 			}
@@ -507,16 +511,24 @@ function elapsed(entry: Entry): number {
 	return Math.max(0, Date.now() - entry.started);
 }
 
+function observeRejection(result: unknown, category: string): void {
+	if (
+		result === null ||
+		(typeof result !== 'object' && typeof result !== 'function')
+	)
+		return;
+	void Promise.resolve(result).catch((error) => {
+		runtimeDiagnostic(category, error);
+	});
+}
+
 function safeWarn(message: string, logger?: WarningLogger | false): void {
 	if (logger === false) return;
 	try {
 		if (typeof logger === 'function') {
-			logger(message);
-		} else if (
-			logger &&
-			typeof (logger as { warn: (msg: string) => unknown }).warn === 'function'
-		) {
-			(logger as { warn: (msg: string) => unknown }).warn(message);
+			observeRejection(logger(message), 'warning output');
+		} else if (logger && typeof logger.warn === 'function') {
+			observeRejection(logger.warn(message), 'warning output');
 		} else {
 			console.warn(message);
 		}
@@ -545,8 +557,8 @@ function isValidLogger(logger: unknown): logger is WarningLogger | false {
 function runtimeDiagnostic(category: string, error: unknown): void {
 	if (runtimeDiagnostics.has(category)) return;
 	runtimeDiagnostics.add(category);
-	const name = error instanceof Error ? error.name : 'Error';
 	try {
+		const name = error instanceof Error ? error.name : 'Error';
 		console.warn(`pg-gasket: internal ${category} failure (${name})`);
 	} catch {
 		// ignore
