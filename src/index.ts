@@ -7,11 +7,11 @@ export interface LeakInfo {
 	threshold: number;
 	// Formatted stack trace if sampled and available.
 	stack?: string;
-	/** Current pool connection counts. */
+	/** Each count is null if the pool cannot provide a valid reading. */
 	pool: {
-		total: number;
-		idle: number;
-		waiting: number;
+		total: number | null;
+		idle: number | null;
+		waiting: number | null;
 	};
 }
 
@@ -433,6 +433,7 @@ function reportLeak(state: State, id: number): void {
 		const stack = readStack(entry.holder);
 		entry.holder = undefined;
 		const counts = poolCounts(state.pool);
+		const { total, idle, waiting } = counts;
 		const held = elapsed(entry);
 
 		if (typeof state.config.onLeak === 'function') {
@@ -457,7 +458,7 @@ function reportLeak(state: State, id: number): void {
 				`held: ${held}ms`,
 				`threshold: ${state.config.threshold}ms`,
 				stack || 'stack: unavailable',
-				`pool: total=${counts.total}, idle=${counts.idle}, waiting=${counts.waiting}`
+				`pool: total=${total ?? 'unavailable'}, idle=${idle ?? 'unavailable'}, waiting=${waiting ?? 'unavailable'}`
 			].join('\n'),
 			state.config.logger
 		);
@@ -492,20 +493,28 @@ function readStack(holder: StackHolder | undefined): string | undefined {
 	}
 }
 
-function poolCounts(pool: PoolLike): {
-	total: number;
-	idle: number;
-	waiting: number;
-} {
+function poolCounts(pool: PoolLike): LeakInfo['pool'] {
+	return {
+		total: readPoolCount(pool, 'totalCount'),
+		idle: readPoolCount(pool, 'idleCount'),
+		waiting: readPoolCount(pool, 'waitingCount')
+	};
+}
+
+function readPoolCount(
+	pool: PoolLike,
+	key: 'totalCount' | 'idleCount' | 'waitingCount'
+): number | null {
 	try {
-		return {
-			total: Number(pool.totalCount) || 0,
-			idle: Number(pool.idleCount) || 0,
-			waiting: Number(pool.waitingCount) || 0
-		};
+		const value = pool[key];
+		return typeof value === 'number' &&
+			Number.isSafeInteger(value) &&
+			value >= 0
+			? value
+			: null;
 	} catch (error) {
 		runtimeDiagnostic('pool counts', error);
-		return { total: 0, idle: 0, waiting: 0 };
+		return null;
 	}
 }
 

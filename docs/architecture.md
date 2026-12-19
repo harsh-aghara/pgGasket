@@ -84,6 +84,7 @@ Stack traces are invaluable for diagnosing leak origins, but formatting stack fr
 
 - **Defensive Error Handling:** Every phase of instrumentation (proxy traps, stack capture, timer creation, release hooking, warning output) is wrapped in `try/catch` boundaries.
 - **Diagnostic Logging:** Internal operational errors are caught and logged once via `runtimeDiagnostic()` using a deduplicated `Set` to prevent log floods.
+- **Pool counts:** `reportLeak()` reads each count independently and accepts only non-negative safe integers. Missing or invalid values and throwing getters produce `null` in `onLeak` and `unavailable` in the text warning. Getter exceptions share the `pool counts` diagnostic category.
 - **Callback failures:** Separate `try/catch` blocks isolate synchronous exceptions from `onLeak` and custom loggers so a failed hook cannot skip the text warning. `observeRejection()` attaches a rejection handler to returned promises and thenables. It routes failures through the same diagnostic categories without awaiting the result. `reportLeak()` stays synchronous.
 - **Frozen Object Handling:** If a client or pool has non-writable properties, `pg-gasket` logs a configuration diagnostic and returns the raw client without creating a timer.
 

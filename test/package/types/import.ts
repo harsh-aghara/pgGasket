@@ -9,7 +9,9 @@ const options: GasketOptions = {
 		const _held: number = info.held;
 		const _threshold: number = info.threshold;
 		const _stack: string | undefined = info.stack;
-		const _total: number = info.pool.total;
+		const _total: number | null = info.pool.total;
+		const _idle: number | null = info.pool.idle;
+		const _waiting: number | null = info.pool.waiting;
 	}
 };
 const pool = {
@@ -19,6 +21,12 @@ const pool = {
 
 const wrapped = wrapPool(pool, options);
 wrapped.tag.toUpperCase();
+
+const _unavailable: LeakInfo['pool'] = {
+	total: null,
+	idle: null,
+	waiting: null
+};
 
 // Both implicit return values and async callbacks must remain valid.
 const leaks: LeakInfo[] = [];

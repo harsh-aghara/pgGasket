@@ -114,6 +114,12 @@ stack:
 pool: total=10, idle=0, waiting=3
 ```
 
+Each count in `info.pool` is a non-negative safe integer or `null`. If a count is missing, invalid, or throws when read, the warning shows `unavailable` for that field. Other counts keep their values, including zero.
+
+```text
+pool: total=10, idle=0, waiting=unavailable
+```
+
 After a leak warning, pg-gasket logs one follow-up when `client.release()` or `done()` returns normally with `undefined`, as in `pg`. It skips the note if the call throws or returns a custom value such as a promise.
 
 ```
@@ -148,7 +154,11 @@ const pool = wrapPool(new Pool(), {
 	logger: false, // disable console.warn if using structured logging
 	onLeak(info: LeakInfo) {
 		// Increment Prometheus / OpenTelemetry counter
-		connectionLeakCounter.add(1, { pool_waiting: info.pool.waiting });
+		const { waiting } = info.pool;
+		connectionLeakCounter.add(
+			1,
+			waiting === null ? {} : { pool_waiting: waiting }
+		);
 
 		// Send structured event to Datadog or Pino
 		return logger.warn(

@@ -35,6 +35,7 @@ test(
 					.length,
 				1
 			);
+			assert.match(messages[0], /pool: total=1, idle=0, waiting=0$/);
 			client.release();
 			assert.equal(messages.length, 2);
 			assert.match(messages[1], /^pg-gasket: checkout 1 released after \d+ms$/);

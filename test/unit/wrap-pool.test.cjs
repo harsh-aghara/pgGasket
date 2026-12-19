@@ -263,6 +263,74 @@ test('invokes onLeak callback with structured leak details', async () => {
 	client.release();
 });
 
+test('reports invalid pool counts as unavailable without coercing values', async (t) => {
+	captureWarnings();
+	const timers = t.mock.method(globalThis, 'setTimeout');
+	const raw = { connect: async () => ({ release() {} }), idleCount: 0 };
+	const counts = [];
+	const pool = wrapPool(raw, { onLeak: (info) => counts.push(info.pool) });
+	for (const value of [
+		-1,
+		0.5,
+		Infinity,
+		-Infinity,
+		NaN,
+		Number.MAX_SAFE_INTEGER + 1,
+		undefined,
+		null,
+		true,
+		'5',
+		'',
+		Symbol('count')
+	]) {
+		raw.totalCount = value;
+		const client = await pool.connect();
+		const fireTimer = timers.mock.calls.at(-1).arguments[0];
+		fireTimer();
+		assert.deepEqual(counts.at(-1), { total: null, idle: 0, waiting: null });
+		assert.match(
+			warnings.at(-1),
+			/pool: total=unavailable, idle=0, waiting=unavailable$/
+		);
+		client.release();
+	}
+});
+
+test('isolates throwing pool getters and reports their failure only once', async (t) => {
+	captureWarnings();
+	const timers = t.mock.method(globalThis, 'setTimeout');
+	const raw = {
+		connect: async () => ({ release() {} }),
+		totalCount: 20,
+		waitingCount: 3
+	};
+	const counts = [];
+	const pool = wrapPool(raw, { onLeak: (info) => counts.push(info.pool) });
+	const unavailable = {
+		get() {
+			throw new Error('metric unavailable');
+		}
+	};
+	Object.defineProperty(raw, 'idleCount', unavailable);
+	const first = await pool.connect();
+	timers.mock.calls.at(-1).arguments[0]();
+	assert.deepEqual(counts[0], { total: 20, idle: null, waiting: 3 });
+	assert.match(warnings.at(-1), /pool: total=20, idle=unavailable, waiting=3$/);
+	first.release();
+
+	Object.defineProperty(raw, 'totalCount', unavailable);
+	Object.defineProperty(raw, 'waitingCount', unavailable);
+	const second = await pool.connect();
+	timers.mock.calls.at(-1).arguments[0]();
+	assert.deepEqual(counts[1], { total: null, idle: null, waiting: null });
+	assert.match(warnings.at(-1), /possible connection leak/);
+	second.release();
+	assert.equal(
+		warnings.filter((line) => /internal pool counts failure/.test(line)).length,
+		1
+	);
+});
+
 test('catches throwing onLeak and logger without breaking client release', async () => {
 	captureWarnings();
 	const pool = wrapPool(new MockPool(), {
