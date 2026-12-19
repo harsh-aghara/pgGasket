@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { performance: nodePerformance } = require('node:perf_hooks');
 const { afterEach, test } = require('node:test');
 const { wrapPool } = require('../../dist/cjs/index.js');
 const { MockPool } = require('../fixtures/mock-pool.cjs');
@@ -48,6 +49,33 @@ test('warns once with a consumer stack and writes a late-release note', async ()
 	assert.match(warnings[1], /^pg-gasket: checkout 1 released after \d+ms$/);
 	assert.throws(() => client.release(), /Release called on client/);
 	assert.equal(warnings.length, 2);
+});
+
+test('wall clock jumps do not change checkout durations', async (t) => {
+	captureWarnings();
+	const timers = t.mock.method(globalThis, 'setTimeout');
+	let wallTime = 100_000;
+	let monotonicTime = 10.75;
+	t.mock.method(Date, 'now', () => wallTime);
+	t.mock.method(nodePerformance, 'now', () => monotonicTime);
+	const leaks = [];
+	const pool = wrapPool(new MockPool(), {
+		threshold: 50,
+		onLeak: (info) => leaks.push(info)
+	});
+	const client = await pool.connect();
+	const fireTimer = timers.mock.calls[0].arguments[0];
+
+	wallTime += 60_000;
+	monotonicTime += 50.75;
+	fireTimer();
+	assert.equal(leaks[0].held, 50);
+	assert.match(warnings[0], /^held: 50ms$/m);
+
+	wallTime -= 120_000;
+	monotonicTime += 25.5;
+	client.release();
+	assert.match(warnings[1], /released after 76ms$/);
 });
 
 test('does not report a late release when the original release throws', async () => {

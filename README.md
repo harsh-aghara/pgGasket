@@ -126,6 +126,8 @@ After a leak warning, pg-gasket logs one follow-up when `client.release()` or `d
 pg-gasket: checkout 1 released after 5230ms
 ```
 
+The duration covers the entire checkout, including time between queries and time spent in application code. pg-gasket uses a monotonic clock and reports whole milliseconds, so system clock adjustments do not change the reported duration.
+
 ---
 
 ## Configuration Options

@@ -1,3 +1,5 @@
+import { performance } from 'node:perf_hooks';
+
 export interface LeakInfo {
 	// Unique checkout identifier.
 	id: number;
@@ -394,7 +396,7 @@ function register(
 		id,
 		client,
 		holder,
-		started: Date.now(),
+		started: performance.now(),
 		warned: false
 	};
 	state.entries.set(id, entry);
@@ -519,7 +521,7 @@ function readPoolCount(
 }
 
 function elapsed(entry: Entry): number {
-	return Math.max(0, Date.now() - entry.started);
+	return Math.floor(performance.now() - entry.started);
 }
 
 function observeRejection(result: unknown, category: string): void {
