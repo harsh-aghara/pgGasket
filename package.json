@@ -33,7 +33,7 @@
 		}
 	},
 	"scripts": {
-		"build": "tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json && tsc -p tsconfig.types.json && node scripts/mark-esm.cjs",
+		"build": "tsc -p tsconfig.cjs.json && tsc -p tsconfig.types.json && node scripts/build-esm.cjs",
 		"lint": "eslint . && tsc -p tsconfig.json",
 		"lint:fix": "eslint --fix .",
 		"format": "prettier --write .",

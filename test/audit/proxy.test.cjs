@@ -123,6 +123,14 @@ test('done forwards its receiver, arguments and result and clears tracking', asy
 	assert.deepEqual(leaks, []);
 });
 
+test('both entry points recognize a proxy but also need to agree on its raw pool', async () => {
+	const esm = await import('pg-gasket');
+	const raw = new Pool();
+	const wrapped = wrapPool(raw);
+	assert.equal(esm.wrapPool(wrapped), wrapped);
+	assert.ok(esm.wrapPool(raw) === wrapped, 'separate proxies for one raw pool');
+});
+
 test('a frozen connect is passed through with a diagnostic', async () => {
 	const messages = [];
 	const raw = Object.freeze({ connect: async () => ({ release() {} }) });
