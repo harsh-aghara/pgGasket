@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 
 export interface LeakInfo {
@@ -44,10 +45,11 @@ type Entry = {
 	warned: boolean;
 	timer?: ReturnType<typeof setTimeout>;
 };
+type Logger = false | ((message: string) => void);
 type ResolvedConfig = {
 	threshold: number;
 	sampleRate: number;
-	logger?: WarningLogger | false;
+	logger?: Logger;
 	onLeak?: (info: LeakInfo) => void;
 };
 type State = {
@@ -82,7 +84,9 @@ function createProxy<T extends object>(pool: T, options?: GasketOptions): T {
 	const previous = pools.get(pool);
 	if (previous && options === undefined) return previous.proxy as T;
 
-	const logger = isValidLogger(options?.logger) ? options.logger : undefined;
+	/* Binding only the observer keeps pending promises from retaining request contexts. */
+	const observe = AsyncResource.bind(observeRejection, 'pg-gasket:observer');
+	const logger = resolveLogger(options, observe);
 	if (previous) {
 		configurationDiagnostic(
 			'pool is already wrapped; options were ignored',
@@ -103,7 +107,7 @@ function createProxy<T extends object>(pool: T, options?: GasketOptions): T {
 	}
 
 	const raw = pool as T & PoolLike;
-	const config = resolveOptions(options);
+	const config = resolveOptions(options, logger, observe);
 	const connect = cachedMethod(
 		(original) =>
 			function gasketConnect(this: unknown, ...args: unknown[]) {
@@ -245,16 +249,57 @@ function acquire(
 	]);
 }
 
-function resolveOptions(options: GasketOptions | undefined): ResolvedConfig {
-	const config: ResolvedConfig = { threshold: 5_000, sampleRate: 1 };
+type Observer = typeof observeRejection;
+
+function readOption<K extends keyof GasketOptions>(
+	options: GasketOptions | undefined,
+	key: K
+): GasketOptions[K] | undefined {
+	try {
+		return options?.[key];
+	} catch (error) {
+		runtimeDiagnostic('configuration', error);
+		return undefined;
+	}
+}
+
+function resolveLogger(
+	options: GasketOptions | undefined,
+	observe: Observer
+): Logger | undefined {
+	const logger = readOption(options, 'logger');
+	if (logger === false || logger === undefined) return logger;
+	try {
+		if (typeof logger === 'function')
+			return (message) => observe(logger(message), 'warning output');
+		const warn = logger?.warn;
+		if (typeof warn === 'function')
+			return (message) =>
+				observe(Reflect.apply(warn, logger, [message]), 'warning output');
+	} catch (error) {
+		runtimeDiagnostic('configuration', error);
+		return undefined;
+	}
+	configurationDiagnostic(
+		'logger must be a function, an object with a warn method, or false; console.warn was used'
+	);
+	return undefined;
+}
+
+function resolveOptions(
+	options: GasketOptions | undefined,
+	logger: Logger | undefined,
+	observe: Observer
+): ResolvedConfig {
+	const config: ResolvedConfig = { threshold: 5_000, sampleRate: 1, logger };
 	if (options == null) return Object.freeze(config);
 	if (typeof options !== 'object' || Array.isArray(options)) {
-		configurationDiagnostic('options must be an object; defaults were used');
+		configurationDiagnostic(
+			'options must be an object; defaults were used',
+			logger
+		);
 		return Object.freeze(config);
 	}
-	const activeLogger = isValidLogger(options.logger)
-		? options.logger
-		: undefined;
 	for (const key of Object.keys(options)) {
 		if (
 			key !== 'threshold' &&
@@ -262,67 +307,48 @@ function resolveOptions(options: GasketOptions | undefined): ResolvedConfig {
 			key !== 'logger' &&
 			key !== 'onLeak'
 		)
-			configurationDiagnostic(
-				`unknown option "${key}" was ignored`,
-				activeLogger
-			);
+			configurationDiagnostic(`unknown option "${key}" was ignored`, logger);
 	}
-	const threshold = options.threshold;
-	if (
-		typeof threshold !== 'number' ||
-		!Number.isFinite(threshold) ||
-		threshold <= 0
-	) {
-		if (threshold !== undefined)
+	const threshold = readOption(options, 'threshold');
+	if (threshold !== undefined) {
+		if (!Number.isFinite(threshold) || threshold <= 0) {
 			configurationDiagnostic(
 				'threshold must be a positive finite number; 5000 was used',
-				activeLogger
+				logger
 			);
-	} else if (threshold > MAX_TIMER_DELAY) {
-		config.threshold = MAX_TIMER_DELAY;
-		configurationDiagnostic(
-			`threshold was clamped to ${MAX_TIMER_DELAY}`,
-			activeLogger
-		);
-	} else {
-		config.threshold = threshold;
+		} else {
+			config.threshold = Math.min(threshold, MAX_TIMER_DELAY);
+			if (threshold !== config.threshold)
+				configurationDiagnostic(
+					`threshold was clamped to ${config.threshold}`,
+					logger
+				);
+		}
 	}
-	if (
-		typeof options.sampleRate !== 'number' ||
-		!Number.isFinite(options.sampleRate)
-	) {
-		if (options.sampleRate !== undefined)
+	const sampleRate = readOption(options, 'sampleRate');
+	if (sampleRate !== undefined) {
+		if (!Number.isFinite(sampleRate)) {
 			configurationDiagnostic(
 				'sampleRate must be a finite number; 1 was used',
-				activeLogger
+				logger
 			);
-	} else if (options.sampleRate < 0 || options.sampleRate > 1) {
-		config.sampleRate = Math.max(0, Math.min(1, options.sampleRate));
+		} else {
+			config.sampleRate = Math.max(0, Math.min(1, sampleRate));
+			if (sampleRate !== config.sampleRate)
+				configurationDiagnostic(
+					`sampleRate was clamped to ${config.sampleRate}`,
+					logger
+				);
+		}
+	}
+	const onLeak = readOption(options, 'onLeak');
+	if (typeof onLeak === 'function') {
+		config.onLeak = (info) => observe(onLeak(info), 'onLeak callback');
+	} else if (onLeak !== undefined) {
 		configurationDiagnostic(
-			`sampleRate was clamped to ${config.sampleRate}`,
-			activeLogger
+			'onLeak must be a function; it was ignored',
+			logger
 		);
-	} else {
-		config.sampleRate = options.sampleRate;
-	}
-	if (options.logger !== undefined) {
-		if (isValidLogger(options.logger)) {
-			config.logger = options.logger;
-		} else {
-			configurationDiagnostic(
-				'logger must be a function, an object with a warn method, or false; console.warn was used'
-			);
-		}
-	}
-	if (options.onLeak !== undefined) {
-		if (typeof options.onLeak === 'function') {
-			config.onLeak = options.onLeak;
-		} else {
-			configurationDiagnostic(
-				'onLeak must be a function; it was ignored',
-				activeLogger
-			);
-		}
 	}
 	return Object.freeze(config);
 }
@@ -460,14 +486,13 @@ function reportLeak(state: State, id: number): void {
 
 		if (typeof state.config.onLeak === 'function') {
 			try {
-				const result = state.config.onLeak({
+				state.config.onLeak({
 					id: entry.id,
 					held,
 					threshold: state.config.threshold,
 					stack,
 					pool: counts
 				});
-				observeRejection(result, 'onLeak callback');
 			} catch (error) {
 				runtimeDiagnostic('onLeak callback', error);
 			}
@@ -547,47 +572,45 @@ function elapsed(entry: Entry): number {
 	return Math.floor(performance.now() - entry.started);
 }
 
-function observeRejection(result: unknown, category: string): void {
+/* A shared pending promise would otherwise accumulate handlers on every warning. */
+const pending = {
+	'onLeak callback': new WeakSet<object>(),
+	'warning output': new WeakSet<object>()
+};
+
+function observeRejection(
+	result: unknown,
+	category: keyof typeof pending
+): void {
 	if (
 		result === null ||
 		(typeof result !== 'object' && typeof result !== 'function')
 	)
 		return;
-	void Promise.resolve(result).catch((error) => {
-		runtimeDiagnostic(category, error);
-	});
+	const seen = pending[category];
+	if (seen.has(result)) return;
+	seen.add(result);
+	void Promise.resolve(result).then(
+		() => seen.delete(result),
+		(error: unknown) => {
+			seen.delete(result);
+			runtimeDiagnostic(category, error);
+		}
+	);
 }
 
-function safeWarn(message: string, logger?: WarningLogger | false): void {
+function safeWarn(message: string, logger?: Logger): void {
 	if (logger === false) return;
 	try {
-		if (typeof logger === 'function') {
-			observeRejection(logger(message), 'warning output');
-		} else if (logger && typeof logger.warn === 'function') {
-			observeRejection(logger.warn(message), 'warning output');
-		} else {
-			console.warn(message);
-		}
+		if (logger) logger(message);
+		else console.warn(message);
 	} catch (error) {
 		runtimeDiagnostic('warning output', error);
 	}
 }
 
-function configurationDiagnostic(
-	problem: string,
-	logger?: WarningLogger | false
-): void {
+function configurationDiagnostic(problem: string, logger?: Logger): void {
 	safeWarn(`pg-gasket: configuration: ${problem}`, logger);
-}
-
-function isValidLogger(logger: unknown): logger is WarningLogger | false {
-	return (
-		logger === false ||
-		typeof logger === 'function' ||
-		(typeof logger === 'object' &&
-			logger !== null &&
-			typeof (logger as { warn?: unknown }).warn === 'function')
-	);
 }
 
 function runtimeDiagnostic(category: string, error: unknown): void {

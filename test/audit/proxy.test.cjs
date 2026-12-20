@@ -83,6 +83,18 @@ test('receiver overrides apply to the actual pool, including end cleanup', async
 	assert.deepEqual(leaks, [1]);
 });
 
+test('throwing logger accessors cannot prevent wrapping a usable pg pool', async () => {
+	const raw = new Pool();
+	const logger = {
+		get warn() {
+			throw new Error('logger unavailable');
+		}
+	};
+	const pool = wrapPool(raw, { logger });
+	await pool.end();
+	assert.equal(raw.ended, true);
+});
+
 test('done forwards its receiver, arguments and result and clears tracking', async () => {
 	const receiver = {};
 	const reason = new Error('discard');
@@ -119,4 +131,36 @@ test('a frozen connect is passed through with a diagnostic', async () => {
 	assert.equal(messages.length, 1);
 	assert.match(messages[0], /connect cannot be instrumented/);
 	(await pool.connect()).release();
+});
+
+test('accessor options and the logger method are read only once', async () => {
+	let reads = 0;
+	const warnings = [];
+	const logger = {
+		get warn() {
+			reads++;
+			return function (message) {
+				warnings.push([this, message]);
+			};
+		}
+	};
+	const pool = wrapPool(
+		{ connect: async () => ({ release() {} }) },
+		{
+			get threshold() {
+				reads++;
+				return 1;
+			},
+			get logger() {
+				reads++;
+				return logger;
+			}
+		}
+	);
+	const client = await pool.connect();
+	await delay(15);
+	client.release();
+	assert.equal(reads, 3);
+	assert.equal(warnings.length, 2);
+	assert.equal(warnings[0][0], logger);
 });
