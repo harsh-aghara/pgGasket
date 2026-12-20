@@ -8,7 +8,7 @@ const { join } = require('node:path');
 
 const root = join(__dirname, '..', '..');
 const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const tarball = execFileSync(npmBin, ['pack', '--json'], {
+const tarball = execFileSync(npmBin, ['pack', '--json', '--ignore-scripts'], {
 	cwd: root,
 	encoding: 'utf8'
 });
