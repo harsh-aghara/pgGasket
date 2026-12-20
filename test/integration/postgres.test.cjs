@@ -29,14 +29,17 @@ test(
 		const pool = wrapPool(raw, { threshold: 20 });
 		try {
 			const client = await pool.connect();
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			assert.equal(
-				messages.filter((message) => /possible connection leak/.test(message))
-					.length,
-				1
-			);
-			assert.match(messages[0], /pool: total=1, idle=0, waiting=0$/);
-			client.release();
+			try {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				assert.equal(
+					messages.filter((message) => /possible connection leak/.test(message))
+						.length,
+					1
+				);
+				assert.match(messages[0], /pool: total=1, idle=0, waiting=0$/);
+			} finally {
+				client.release();
+			}
 			assert.equal(messages.length, 2);
 			assert.match(messages[1], /^pg-gasket: checkout 1 released after \d+ms$/);
 			messages.length = 0;
