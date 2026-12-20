@@ -2,15 +2,10 @@ import { AsyncResource } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 
 export interface LeakInfo {
-	// Unique checkout identifier.
 	id: number;
-	// Milliseconds the checkout has been held so far.
 	held: number;
-	// Configured leak threshold in milliseconds.
 	threshold: number;
-	// Formatted stack trace if sampled and available.
 	stack?: string;
-	/** Each count is null if the pool cannot provide a valid reading. */
 	pool: {
 		total: number | null;
 		idle: number | null;
@@ -23,13 +18,9 @@ export type WarningLogger =
 	| { warn: (message: string, ...args: unknown[]) => unknown };
 
 export interface GasketOptions {
-	// Milliseconds a checkout may be held before a warning. Default: 5000.
 	threshold?: number;
-	// Fraction of checkout stacks to capture. Default: 1.
 	sampleRate?: number;
-	// Custom logger or function for warning messages, or false to suppress text warnings. Default: console.warn.
 	logger?: WarningLogger | false;
-	// Optional callback invoked with structured data when a connection leak is detected.
 	onLeak?: (info: LeakInfo) => void;
 }
 
@@ -69,7 +60,6 @@ const runtimeDiagnostics = new Set<string>();
 const MAX_TIMER_DELAY = 2_147_483_647;
 const MAX_ENTRIES = 1_000;
 
-// Wrap a node-postgres-compatible pool and warn about long-held checkouts.
 export function wrapPool<T extends object>(
 	pool: T,
 	options?: GasketOptions
@@ -641,6 +631,6 @@ function runtimeDiagnostic(category: string, error: unknown): void {
 		const name = error instanceof Error ? error.name : 'Error';
 		console.warn(`pg-gasket: internal ${category} failure (${name})`);
 	} catch {
-		// ignore
+		/* A broken console must not turn a diagnostic into an application error. */
 	}
 }
