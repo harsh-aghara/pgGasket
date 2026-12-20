@@ -63,6 +63,7 @@ type State = {
 };
 
 const pools = new WeakMap<object, State>();
+const originalReleases = new WeakMap<Callable, Callable>();
 const runtimeDiagnostics = new Set<string>();
 const MAX_TIMER_DELAY = 2_147_483_647;
 const MAX_ENTRIES = 1_000;
@@ -374,9 +375,13 @@ function instrument(
 ): Callable | undefined {
 	try {
 		if (state.ended) return undefined;
-		const release = client.release;
-		if (typeof release !== 'function')
+		const current = client.release;
+		if (typeof current !== 'function')
 			throw new TypeError('client.release is not a function');
+		/* Adapters that reuse client.release would otherwise accumulate nested hooks. */
+		const original = originalReleases.get(current);
+		if (original && state.clients.has(client)) return current;
+		const release = original ?? current;
 		const descriptor = Object.getOwnPropertyDescriptor(client, 'release');
 		if (descriptor && descriptor.writable === false)
 			throw new TypeError('client.release is not writable');
@@ -411,11 +416,12 @@ function instrument(
 				throw new TypeError('client.release cannot be replaced');
 			}
 			id = register(state, client, holder);
-			return id === undefined ? undefined : hookedRelease;
+			if (id === undefined) return undefined;
+			originalReleases.set(hookedRelease, release);
+			return hookedRelease;
 		} finally {
-			// Only undo our own hook if tracking failed or was skipped.
 			if (id === undefined && client.release === hookedRelease)
-				Reflect.set(client, 'release', release);
+				Reflect.set(client, 'release', current);
 		}
 	} catch (error) {
 		runtimeDiagnostic('checkout instrumentation', error);
