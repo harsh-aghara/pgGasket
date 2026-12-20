@@ -33,12 +33,7 @@ export interface GasketOptions {
 }
 
 type Callable = (this: unknown, ...args: unknown[]) => unknown;
-type ConnectCallback = (
-	error: unknown,
-	client?: ClientLike,
-	done?: Callable
-) => unknown;
-type PoolLike = Record<PropertyKey, unknown> & { connect: Callable };
+type PoolLike = { connect: Callable };
 type ClientLike = { release?: Callable };
 type StackHolder = { stack?: unknown };
 type Entry = {
@@ -57,6 +52,7 @@ type ResolvedConfig = {
 };
 type State = {
 	pool: PoolLike;
+	proxy: PoolLike;
 	config: ResolvedConfig;
 	nextId: number;
 	entries: Map<number, Entry>;
@@ -64,8 +60,7 @@ type State = {
 	capped: boolean;
 };
 
-const WRAPPED = Symbol.for('pg-gasket.wrapped');
-const rawToProxy = new WeakMap<object, object>();
+const pools = new WeakMap<object, State>();
 const runtimeDiagnostics = new Set<string>();
 const MAX_TIMER_DELAY = 2_147_483_647;
 const MAX_ENTRIES = 1_000;
@@ -75,148 +70,179 @@ export function wrapPool<T extends object>(
 	pool: T,
 	options?: GasketOptions
 ): T {
-	const rawPool = pool as T & PoolLike;
-	const initialLogger = isValidLogger(options?.logger)
-		? options.logger
-		: undefined;
+	try {
+		return createProxy(pool, options);
+	} catch (error) {
+		runtimeDiagnostic('pool setup', error);
+		return pool;
+	}
+}
+
+function createProxy<T extends object>(pool: T, options?: GasketOptions): T {
+	const previous = pools.get(pool);
+	if (previous && options === undefined) return previous.proxy as T;
+
+	const logger = isValidLogger(options?.logger) ? options.logger : undefined;
+	if (previous) {
+		configurationDiagnostic(
+			'pool is already wrapped; options were ignored',
+			logger
+		);
+		return previous.proxy as T;
+	}
 	if (
 		!pool ||
 		typeof pool !== 'object' ||
-		typeof rawPool.connect !== 'function'
+		!isCallable(Reflect.get(pool, 'connect'))
 	) {
 		configurationDiagnostic(
 			'pool must be an object with a connect function',
-			initialLogger
+			logger
 		);
 		return pool;
 	}
 
-	if (rawPool[WRAPPED]) {
-		if (options !== undefined)
-			configurationDiagnostic(
-				'pool is already wrapped; options were ignored',
-				initialLogger
-			);
-		return pool;
-	}
-	const previous = rawToProxy.get(pool);
-	if (previous) {
-		if (options !== undefined)
-			configurationDiagnostic(
-				'pool is already wrapped; options were ignored',
-				initialLogger
-			);
-		return previous as T;
-	}
-
+	const raw = pool as T & PoolLike;
 	const config = resolveOptions(options);
-	const state = createState(rawPool, config);
-	const methods = new Map<PropertyKey, Callable>();
-	// eslint-disable-next-line prefer-const
-	let proxy: T & PoolLike;
-
-	const connect = function gasketConnect(
-		this: unknown,
-		...args: unknown[]
-	): unknown {
-		const callback =
-			typeof args[0] === 'function' ? (args[0] as ConnectCallback) : undefined;
-		const sampled =
-			config.sampleRate > 0 &&
-			(config.sampleRate >= 1 || Math.random() < config.sampleRate);
-		const holder = sampled ? captureStack(connect) : undefined;
-		const rawConnect = Reflect.get(rawPool, 'connect', rawPool) as Callable;
-
-		if (callback) {
-			args[0] = function gasketCallback(
-				error: unknown,
-				client?: ClientLike,
-				done?: Callable
-			): unknown {
-				if (error || !client) return callback(error, client, done);
-				const hooked = instrument(client, holder, state);
-				return callback(error, client, hooked ?? done);
-			};
-			// The real call is intentionally outside every pg-gasket guard.
-			return Reflect.apply(
-				rawConnect,
-				this === proxy || this == null ? rawPool : this,
-				args
-			);
-		}
-
-		const result = Reflect.apply(
-			rawConnect,
-			this === proxy || this == null ? rawPool : this,
-			args
-		) as PromiseLike<ClientLike> | null | undefined;
-		let then;
-		try {
-			then = result?.then;
-		} catch (error) {
-			runtimeDiagnostic('then inspection', error);
-			return result;
-		}
-		if (typeof then !== 'function') return result;
-		return Reflect.apply(then, result, [
-			(client: ClientLike) => {
-				instrument(client, holder, state);
-				return client;
+	const connect = cachedMethod(
+		(original) =>
+			function gasketConnect(this: unknown, ...args: unknown[]) {
+				const owner = receiverState(this, state);
+				if (!owner) return Reflect.apply(original, this, args);
+				const holder = sampleStack(owner.config.sampleRate, gasketConnect);
+				return acquire(owner, original, args, holder);
 			}
-		]);
-	};
+	);
+	const end = cachedMethod(
+		(original) =>
+			function gasketEnd(this: unknown, ...args: unknown[]) {
+				const owner = receiverState(this, state);
+				if (owner) cleanupState(owner);
+				return invoke(original, owner?.pool ?? this, args, owner ?? state);
+			}
+	);
+	const method = cachedMethod(
+		(original) =>
+			new Proxy(original, {
+				apply(target, receiver, args) {
+					const owner = receiverState(receiver, state);
+					return invoke(target, owner?.pool ?? receiver, args, owner ?? state);
+				}
+			})
+	);
 
-	const end = function gasketEnd(this: unknown, ...args: unknown[]): unknown {
-		cleanupState(state);
-		const rawEnd = Reflect.get(rawPool, 'end', rawPool) as Callable;
-		const result = Reflect.apply(
-			rawEnd,
-			this === proxy || this == null ? rawPool : this,
-			args
-		);
-		return result === rawPool ? proxy : result;
-	};
-
-	proxy = new Proxy(rawPool, {
-		get(target, property) {
-			const own = Object.getOwnPropertyDescriptor(target, property);
-			// Proxy invariants require the exact value for frozen own data properties.
+	const proxy = new Proxy(raw, {
+		get(target, key) {
+			const value = Reflect.get(target, key, target);
 			if (
-				own &&
-				own.configurable === false &&
-				'value' in own &&
-				own.writable === false
+				!isCallable(value) ||
+				key === 'constructor' ||
+				key === 'Client' ||
+				key === 'Promise'
 			)
-				return own.value;
-			if (property === WRAPPED) return true;
-			if (property === 'connect') return connect;
-
-			const value = Reflect.get(target, property, target);
-			if (typeof value !== 'function') return value;
-			if (property === 'end') return end;
-
-			let method = methods.get(property);
-			if (!method) {
-				method = function gasketPoolMethod(
-					this: unknown,
-					...args: unknown[]
-				): unknown {
-					const current = Reflect.get(target, property, target) as Callable;
-					const result = Reflect.apply(
-						current,
-						this === proxy || this == null ? target : this,
-						args
-					);
-					return result === target ? proxy : result;
-				};
-				methods.set(property, method);
+				return value;
+			const descriptor = Object.getOwnPropertyDescriptor(target, key);
+			if (descriptor?.configurable === false && descriptor.writable === false) {
+				/* Proxy invariants forbid replacing a fixed own property. */
+				return value;
 			}
-			return method;
+			if (key === 'connect') return connect(value);
+			if (key === 'end') return end(value);
+			return method(value);
 		}
 	});
+	const state: State = {
+		pool: raw,
+		proxy,
+		config,
+		nextId: 1,
+		entries: new Map(),
+		clients: new WeakMap(),
+		capped: false
+	};
+	pools.set(raw, state);
+	pools.set(proxy, state);
+	const descriptor = Object.getOwnPropertyDescriptor(raw, 'connect');
+	if (descriptor?.configurable === false && descriptor.writable === false)
+		configurationDiagnostic(
+			'fixed pool.connect cannot be instrumented',
+			logger
+		);
+	return proxy;
+}
 
-	rawToProxy.set(rawPool, proxy);
-	return proxy as T;
+function isCallable(value: unknown): value is Callable {
+	return typeof value === 'function';
+}
+
+/* Looking up the method at call time would recurse into a decorator that saved it. */
+function cachedMethod(wrap: (original: Callable) => Callable) {
+	const cache = new WeakMap<Callable, Callable>();
+	return (original: Callable): Callable => {
+		let method = cache.get(original);
+		if (!method) {
+			method = wrap(original);
+			cache.set(original, method);
+		}
+		return method;
+	};
+}
+
+function receiverState(receiver: unknown, fallback: State): State | undefined {
+	if (receiver == null || receiver === fallback.proxy) return fallback;
+	/* Tracking raw receivers would also count pg's internal pool.query() checkouts. */
+	if (typeof receiver === 'object') {
+		const owner = pools.get(receiver);
+		if (owner?.proxy === receiver) return owner;
+	}
+	return undefined;
+}
+
+function invoke(
+	original: Callable,
+	receiver: unknown,
+	args: unknown[],
+	owner: State
+): unknown {
+	const result = Reflect.apply(original, receiver, args);
+	return result === owner.pool ? owner.proxy : result;
+}
+
+function acquire(
+	state: State,
+	original: Callable,
+	args: unknown[],
+	holder?: StackHolder
+): unknown {
+	const callback = args[0];
+	if (typeof callback === 'function') {
+		args[0] = function gasketCallback(this: unknown, ...values: unknown[]) {
+			const [error, client] = values;
+			if (!error && client) {
+				const release = instrument(client as ClientLike, holder, state);
+				if (release && values.length >= 3) values[2] = release;
+			}
+			return Reflect.apply(callback, this, values);
+		};
+		return Reflect.apply(original, state.pool, args);
+	}
+
+	const result = Reflect.apply(original, state.pool, args) as
+		PromiseLike<ClientLike> | null | undefined;
+	let then;
+	try {
+		then = result?.then;
+	} catch (error) {
+		runtimeDiagnostic('then inspection', error);
+		return result;
+	}
+	if (typeof then !== 'function') return result;
+	return Reflect.apply(then, result, [
+		(client: ClientLike) => {
+			instrument(client, holder, state);
+			return client;
+		}
+	]);
 }
 
 function resolveOptions(options: GasketOptions | undefined): ResolvedConfig {
@@ -299,17 +325,6 @@ function resolveOptions(options: GasketOptions | undefined): ResolvedConfig {
 		}
 	}
 	return Object.freeze(config);
-}
-
-function createState(pool: PoolLike, config: ResolvedConfig): State {
-	return {
-		pool,
-		config,
-		nextId: 1,
-		entries: new Map(),
-		clients: new WeakMap(),
-		capped: false
-	};
 }
 
 function cleanupState(state: State): void {
@@ -474,10 +489,13 @@ function reportLeak(state: State, id: number): void {
 	}
 }
 
-function captureStack(
+function sampleStack(
+	sampleRate: number,
 	boundary: (...args: unknown[]) => unknown
 ): StackHolder | undefined {
 	try {
+		if (sampleRate === 0 || (sampleRate < 1 && Math.random() >= sampleRate))
+			return undefined;
 		const holder: StackHolder = {};
 		Error.captureStackTrace(holder, boundary);
 		return holder;
@@ -513,7 +531,7 @@ function readPoolCount(
 	key: 'totalCount' | 'idleCount' | 'waitingCount'
 ): number | null {
 	try {
-		const value = pool[key];
+		const value: unknown = Reflect.get(pool, key);
 		return typeof value === 'number' &&
 			Number.isSafeInteger(value) &&
 			value >= 0
