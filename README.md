@@ -31,19 +31,18 @@ A missing `finally` block or an early `return` can quietly keep a connection che
 
 ## The Solution
 
-`pg-gasket` wraps your existing `pg.Pool` with a lightweight, transparent `Proxy`. If an application-owned checkout is held longer than your configured threshold, `pg-gasket` logs a warning with the **exact origin stack trace** where `pool.connect()` was called.
+Wrap your `pg.Pool` once at application startup. Use the returned pool throughout your application. Each explicit checkout held past the threshold can produce one warning, including a sampled call stack when V8 supplies one. A long checkout may be intentional. Your application remains responsible for releasing it.
 
 ---
 
 ## Features
 
-- **Exact Origin Stack Traces:** Pinpoint the exact line of application code where the leaked checkout originated.
-- **Zero Overhead on Normal Checkouts:** Uses V8 lazy stack capture (`Error.captureStackTrace`). Stack trace strings are only serialized if a leak actually occurs.
-- **Fail-Open Safety:** Never evicts connections, closes sockets, or alters native `pg` behavior. If anything fails inside `pg-gasket`, your queries continue running uninterrupted.
-- **Smart Query Exclusion:** `pool.query(...)` checkouts are intentionally untracked because `pg-pool` manages them internally. Slow queries never trigger false-positive leak warnings.
-- **APM & Metrics Ready:** Structured `onLeak` callback allows seamless integration with OpenTelemetry, Prometheus, Datadog, or Pino/Winston.
-- **Clean Event Loop:** Leak timers call `unref()`, ensuring background monitoring never delays graceful process shutdown.
-- **Zero Dependencies:** Pure JavaScript/TypeScript using native Node.js and V8 primitives. Dual CJS/ESM support.
+- **Lazy stack formatting.** Each tracked checkout has a release hook and a timer. Stack capture also costs time and memory. V8 formats the stack only for a warning. Set `sampleRate: 0` to skip capture.
+- **Fail-open instrumentation.** A failed hook or warning output does not evict clients or close sockets. Upstream connection and release errors propagate.
+- **Query exclusion.** The standard `pool.query()` path manages its own checkouts and bypasses tracking.
+- **Structured events.** Use `onLeak` to send durations, pool counts and sampled stacks to your monitoring system.
+- **Process exit.** An unreferenced leak timer alone cannot keep Node running. A database socket or work started by your hooks can.
+- **Zero runtime dependencies.** CommonJS and ES module imports share one implementation.
 
 ---
 
@@ -79,10 +78,12 @@ const pool = wrapPool(new Pool(), {
 	threshold: 5000 // warn if a checkout is held > 5 seconds
 });
 
-// Use the pool exactly as you normally would:
 const client = await pool.connect();
-
-// If client.release() is not called within 5 seconds, pg-gasket warns you!
+try {
+	await client.query('SELECT 1');
+} finally {
+	client.release();
+}
 ```
 
 ### CommonJS
@@ -188,10 +189,16 @@ Return the promise from your hook or `await` it inside an async hook. For exampl
 
 ## How It Works
 
-1. **Proxy Interception:** `wrapPool` returns a Proxy wrapping your pool. Only `pool.connect()` is intercepted; all other pool methods and properties operate natively.
-2. **`pool.query()` Exclusion:** Pool methods execute with `this` bound to the raw pool. When `pool.query()` calls `this.connect()` internally, it bypasses tracking, preventing long-running analytical queries from generating false leak warnings.
-3. **Release Hooking:** When `pool.connect()` resolves, `client.release` is wrapped with a lightweight hook that cancels the checkout timer and records late release notes.
-4. **Lazy V8 Stack Capture:** Stacks are registered via `Error.captureStackTrace` with the wrapper set as the boundary function, omitting internal library frames. V8 only formats the string if the timer fires.
+The proxy captures the call site when you call `connect()`. The timer starts when pg delivers the client, so waiting in the pool queue does not count. pg-gasket checks elapsed time before warning. A busy event loop can delay a warning, and releasing the client before the timer runs cancels it.
+
+The returned client is the original pg client. Either `client.release()` or the callback's `done()` clears tracking and delegates to pg. Calling `pool.end()` cancels monitoring, including pending acquisitions that complete during shutdown. pg still waits for checked-out clients to be released.
+
+### Operational limits
+
+- Each pool tracks up to 1,000 simultaneous checkouts. Further checkouts pass through untracked until capacity returns.
+- A fixed, non-writable own `connect` method or a release method that cannot be replaced prevents tracking. pg-gasket reports a diagnostic and leaves the connection usable.
+- Calling the raw pool directly bypasses the proxy. Rewrapping the same pool reuses the initial configuration.
+- Promise rejection handlers use the async context in which you wrapped the pool. Create long-lived pools outside request handlers. A shared pending promise gets one observer per hook category.
 
 For in-depth architectural details, see [docs/architecture.md](docs/architecture.md).
 

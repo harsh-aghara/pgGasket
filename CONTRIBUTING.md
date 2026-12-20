@@ -48,19 +48,19 @@ Please be respectful, constructive, and considerate in all interactions across i
 
 ### Available Scripts
 
-| Command                    | Description                                                                                                    |
-| :------------------------- | :------------------------------------------------------------------------------------------------------------- |
-| `npm run build`            | Compiles TypeScript into CommonJS (`dist/cjs`), ES Modules (`dist/esm`), and type declarations (`dist/types`). |
-| `npm test`                 | Builds and runs the unit test suite (`test/unit/*.test.cjs`).                                                  |
-| `npm run test:stress`      | Runs the 100,000 checkout/release lifecycle stress test with `--expose-gc`.                                    |
-| `npm run test:integration` | Runs live PostgreSQL integration tests (requires `DATABASE_URL`).                                              |
-| `npm run test:package`     | Packs a tarball and validates CJS, ESM, and TypeScript `NodeNext` imports in an isolated temp directory.       |
-| `npm run test:all`         | Runs unit, integration, stress, and package smoke tests sequentially.                                          |
-| `npm run lint`             | Runs ESLint and TypeScript compiler type-checking (`tsc -p tsconfig.json`).                                    |
-| `npm run lint:fix`         | Runs ESLint and automatically fixes formatting/linting issues where possible.                                  |
-| `npm run format`           | Formats all code, markdown, and config files with Prettier.                                                    |
-| `npm run format:check`     | Checks formatting without modifying files.                                                                     |
-| `npm run pack:check`       | Performs a dry run of package packing to inspect tarball contents.                                             |
+| Command                    | Description                                                                                              |
+| :------------------------- | :------------------------------------------------------------------------------------------------------- |
+| `npm run build`            | Builds CommonJS, the ESM re-export and TypeScript declarations.                                          |
+| `npm test`                 | Builds and runs the unit, proxy and lifecycle tests.                                                     |
+| `npm run test:stress`      | Runs the 100,000 checkout/release lifecycle stress test with `--expose-gc`.                              |
+| `npm run test:integration` | Runs retention tests with exposed GC and live tests when `DATABASE_URL` is set.                          |
+| `npm run test:package`     | Packs a tarball and validates CJS, ESM, and TypeScript `NodeNext` imports in an isolated temp directory. |
+| `npm run test:all`         | Runs unit, integration, stress, and package smoke tests sequentially.                                    |
+| `npm run lint`             | Runs ESLint and TypeScript compiler type-checking (`tsc -p tsconfig.json`).                              |
+| `npm run lint:fix`         | Runs ESLint and automatically fixes formatting/linting issues where possible.                            |
+| `npm run format`           | Formats all code, markdown, and config files with Prettier.                                              |
+| `npm run format:check`     | Checks formatting without modifying files.                                                               |
+| `npm run pack:check`       | Performs a dry run of package packing to inspect tarball contents.                                       |
 
 ---
 

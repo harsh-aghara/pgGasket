@@ -35,76 +35,44 @@ Connection leaks in relational databases typically occur when an application che
 
 ## 2. Proxy Receiver Semantics (`pool.query` Exclusion)
 
-One of the most critical engineering decisions in `pg-gasket` is distinguishing between explicit, application-owned checkouts (`pool.connect()`) and internal, library-owned checkouts (`pool.query()`).
+Both package entry points share one implementation. A weak registry maps the raw pool and its proxy to the same state. This avoids putting markers on the pool or synthesizing properties that violate proxy invariants.
 
-In `pg-pool`, the convenience method `pool.query(text, values)` internally calls `this.connect()` to acquire a connection, executes the query, and releases the connection in a `finally` block. If `pg-gasket` tracked `this.connect()` during a slow analytical query (e.g., lasting 10 seconds with a 5-second threshold), it would trigger a false-positive leak warning.
+Property reads capture the function currently installed on the pool. Separate weak caches for `connect`, `end` and ordinary methods keep repeated reads stable. A decorator can save a method, replace it and call the saved function without recursively looking up the replacement. The proxy returns pg's constructors and fixed own data properties unchanged.
 
-To prevent this, the proxy intercepts pool method invocations and explicitly binds `this` to the raw, underlying pool:
-
-```ts
-const result = Reflect.apply(
-	current,
-	this === proxy || this == null ? target : this,
-	args
-);
-return result === target ? proxy : result;
-```
-
-Because `this` inside `pool.query` points to `target` (the raw pool) rather than `proxy`, its internal call to `this.connect()` hits `rawPool.connect` directly, bypassing the gasket wrapper entirely. Only calls made directly on the proxy (`proxy.connect()`) are instrumented.
+Calls through the proxy use the raw pool as the receiver. This keeps `pool.query()`'s internal `this.connect()` outside instrumentation. Detached calls default to their original pool. Explicit receiver overrides are respected. Fluent methods returning the underlying pool return its proxy to the caller.
 
 ---
 
 ## 3. Connection Instrumentation & Release Hooking
 
-When a client is checked out, `pg-gasket` hooks its `release` function:
+The promise path chains the upstream fulfillment handler. The callback path forwards the original receiver and arguments with `Reflect.apply`. On success, it substitutes the release hook for pg's `done` argument. Both paths return the original client.
 
-1. **Identity Preservation:** The wrapper returns the exact `Client` instance provided by `pg`. No surrogate objects or client proxies are created.
-2. **Hooking `client.release`:** The client's own `release` property is wrapped with a function that:
-   - Clears the pending leak timer and removes the entry from the registry.
-   - Forwards all arguments directly to the original release method via `Reflect.apply`.
-   - If the checkout triggered a leak warning, logs `checkout X released after Yms` only after the original method returns normally with `undefined`, as in `pg`. Errors and custom return values, including promises, pass through unchanged without a release note.
-3. **Double-Release Passthrough:** If an application calls `client.release()` multiple times, `pg-gasket` safely passes the second call through to `pg-pool`, preserving `pg-pool`'s native error (`Release called on client which has already been released to the pool`).
-4. **Callback Support:** For legacy callback patterns (`pool.connect((err, client, done) => ...)`), `done` is replaced with the hooked release function so that calling `done()` or `client.release()` triggers the same cleanup logic.
+A release hook clears its checkout ID before calling pg, so a synchronous handoff to a waiting borrower cannot clear the new checkout. A stale release still reaches pg's double-release check. pg assigns a fresh release function per acquisition. For adapters that reuse the method, a weak mapping lets the next hook delegate directly to the original.
+
+If release returns `undefined` after a warning, pg-gasket logs the duration. Errors and custom return values pass through without a note. A release during `onLeak` or warning output takes effect immediately. Only its follow-up message waits for the warning to finish.
 
 ---
 
 ## 4. Stack Trace Capture & V8 Optimization
 
-Stack traces are invaluable for diagnosing leak origins, but formatting stack frames is computationally expensive. `pg-gasket` optimizes stack capture using V8 engine capabilities:
-
-1. **Boundary Clipping:** Checkout stacks are captured using `Error.captureStackTrace(holder, connect)`. Passing the `connect` wrapper as the constructor boundary ensures that internal `pg-gasket` frames are omitted. The top stack frame points directly to the application code where `pool.connect()` was called.
-2. **Lazy Evaluation:** V8 does not format the stack trace string at the time `Error.captureStackTrace` is called; it creates a lazy getter. `pg-gasket` only reads `holder.stack` inside the `reportLeak()` callback when a leak actually occurs. Normal, healthy checkouts that release before the threshold incur **zero string formatting overhead**.
-3. **Sampling:** For high-throughput applications, `sampleRate` (between `0` and `1`) allows fractional stack capture, preserving duration and pool metrics while minimizing memory usage.
+At the requested sample rate, `Error.captureStackTrace` records the caller with `gasketConnect` as the stack boundary. The timer reads and formats frames only when reporting. A zero stack limit, custom formatter, unavailable V8 API or unsampled checkout can yield no stack. Timing and pool counts remain available.
 
 ---
 
-## 5. Fail-Open Safety Invariants
+## 5. Fail-open behavior
 
-`pg-gasket` is strictly an observability tool and adheres to a strict fail-open contract: **instrumentation must never crash or interrupt application database traffic.**
+- Validation reads option values and the logger method once. Throwing accessors fall back to defaults. Upstream calls remain outside instrumentation error handlers.
+- A nonconfigurable, non-writable own `connect` must pass through unchanged. Setup emits a configuration diagnostic for this case. If installing the release hook fails, pg-gasket reports a runtime diagnostic and skips tracking. If registration fails after installation, it attempts to restore the prior release function.
+- Count getters are isolated. Invalid or unavailable readings produce `null` in structured data and `unavailable` in the warning.
+- Hooks run synchronously. A failure in one hook does not suppress the other. Runtime diagnostics go to `console.warn` once per category, including when text warnings are disabled.
+- `AsyncResource.bind` creates a rejection observer in the pool setup context. Hook calls retain their normal context. Two weak sets deduplicate pending results separately for `onLeak` and warning output. Settlement removes the result, and monitoring never awaits it.
 
-- **Defensive Error Handling:** Every phase of instrumentation (proxy traps, stack capture, timer creation, release hooking, warning output) is wrapped in `try/catch` boundaries.
-- **Diagnostic Logging:** Internal operational errors are caught and logged once via `runtimeDiagnostic()` using a deduplicated `Set` to prevent log floods.
-- **Pool counts:** `reportLeak()` reads each count independently and accepts only non-negative safe integers. Missing or invalid values and throwing getters produce `null` in `onLeak` and `unavailable` in the text warning. Getter exceptions share the `pool counts` diagnostic category.
-- **Callback failures:** Separate `try/catch` blocks isolate synchronous exceptions from `onLeak` and custom loggers so a failed hook cannot skip the text warning. `observeRejection()` attaches a rejection handler to returned promises and thenables. It routes failures through the same diagnostic categories without awaiting the result. `reportLeak()` stays synchronous.
-- **Frozen Object Handling:** If a client or pool has non-writable properties, `pg-gasket` logs a configuration diagnostic and returns the raw client without creating a timer.
+## 6. Resource bounds and shutdown
 
----
+- Each pool tracks up to 1,000 active checkouts. Excess acquisitions bypass monitoring until a slot becomes free. This cap does not limit pg's own wait queue.
+- Each tracked checkout starts an unreferenced timer. The callback drops the timeout reference to release its async context, checks the monotonic elapsed time and reschedules if early. After reporting, it also drops the captured stack.
+- `end()` marks the pool closed to tracking before delegating to pg. It cancels active timers and clears entries. Acquisitions delivered during draining still reach their consumers without registering new timers.
 
-## 6. Resource Bounds & Event Loop Hygiene
+## 7. Verification
 
-To prevent memory leaks or process stalls in long-running services:
-
-- **Unreferenced Timers:** Every checkout timer calls `timer.unref()`. This ensures that active leak timers never prevent Node.js from exiting cleanly during shutdown or CLI execution.
-- **Bounded Registry:** Active checkout entries are tracked in a `Map<number, Entry>` capped at `MAX_ENTRIES = 1,000` per pool. If an application leaks thousands of connections, tracking halts and emits a single diagnostic rather than consuming unbounded memory.
-- **Explicit Cleanup:** Calling `pool.end()` immediately cancels all pending checkout timers and clears the internal registry.
-
----
-
-## 7. Testing Architecture
-
-The codebase maintains comprehensive test suites covering all operational layers:
-
-- **Unit Suite (`test/unit/`):** Tests proxy behavior, callback vs promise resolution, option normalization, custom logger routing, structured `onLeak` payloads, double-release handling, and fail-open guarantees using an event-driven `MockPool` fixture.
-- **Stress Suite (`test/stress/`):** Validates 100,000 rapid checkout/release iterations under `--expose-gc` to verify that wrapper state is discarded cleanly.
-- **Integration Suite (`test/integration/`):** Runs against a live PostgreSQL 16 instance (managed via `compose.yaml`) to verify real-world interaction with `node-postgres`.
-- **Packaging Smoke Test (`test/package/`):** Bundles the package tarball and tests both CommonJS `require()`, ES Module `import`, and TypeScript `NodeNext` strict type resolution in an isolated temporary project.
+`npm run test:all` runs the unit, integration, stress and package suites. Set `DATABASE_URL` for live tests. The audit regressions exercise decorators, shutdown races, real pg callbacks, natural child process exit and forced GC with `WeakRef` controls. The 100,000-cycle stress test checks lifecycle behavior. The separate retention tests measure reachability after release.
