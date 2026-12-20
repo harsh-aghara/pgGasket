@@ -59,7 +59,7 @@ type State = {
 	nextId: number;
 	entries: Map<number, Entry>;
 	clients: WeakMap<ClientLike, number>;
-	capped: boolean;
+	ended: boolean;
 };
 
 const pools = new WeakMap<object, State>();
@@ -112,7 +112,8 @@ function createProxy<T extends object>(pool: T, options?: GasketOptions): T {
 		(original) =>
 			function gasketConnect(this: unknown, ...args: unknown[]) {
 				const owner = receiverState(this, state);
-				if (!owner) return Reflect.apply(original, this, args);
+				if (!owner || owner.ended)
+					return Reflect.apply(original, owner?.pool ?? this, args);
 				const holder = sampleStack(owner.config.sampleRate, gasketConnect);
 				return acquire(owner, original, args, holder);
 			}
@@ -162,7 +163,7 @@ function createProxy<T extends object>(pool: T, options?: GasketOptions): T {
 		nextId: 1,
 		entries: new Map(),
 		clients: new WeakMap(),
-		capped: false
+		ended: false
 	};
 	pools.set(raw, state);
 	pools.set(proxy, state);
@@ -354,15 +355,16 @@ function resolveOptions(
 }
 
 function cleanupState(state: State): void {
-	try {
-		for (const entry of state.entries.values()) {
+	state.ended = true;
+	for (const entry of state.entries.values()) {
+		state.clients.delete(entry.client);
+		try {
 			if (entry.timer !== undefined) clearTimeout(entry.timer);
+		} catch (error) {
+			runtimeDiagnostic('pool cleanup', error);
 		}
-		state.entries.clear();
-		state.capped = false;
-	} catch (error) {
-		runtimeDiagnostic('pool cleanup', error);
 	}
+	state.entries.clear();
 }
 
 function instrument(
@@ -371,6 +373,7 @@ function instrument(
 	state: State
 ): Callable | undefined {
 	try {
+		if (state.ended) return undefined;
 		const release = client.release;
 		if (typeof release !== 'function')
 			throw new TypeError('client.release is not a function');
@@ -425,16 +428,15 @@ function register(
 	client: ClientLike,
 	holder: StackHolder | undefined
 ): number | undefined {
+	if (state.ended) return undefined;
 	const oldId = state.clients.get(client);
 	if (oldId) clearEntry(state, oldId);
 	if (state.entries.size >= MAX_ENTRIES) {
-		if (!state.capped) {
-			state.capped = true;
+		if (!runtimeDiagnostics.has('checkout entry cap'))
 			runtimeDiagnostic(
 				'checkout entry cap',
 				new RangeError('entry cap reached')
 			);
-		}
 		return undefined;
 	}
 	const id = state.nextId++;

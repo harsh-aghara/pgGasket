@@ -82,6 +82,44 @@ test(
 	}
 );
 
+for (const mode of ['promise', 'callback']) {
+	test(
+		'end suppresses a still-connecting ' + mode + ' checkout',
+		live,
+		async () => {
+			const leaks = [];
+			const pool = wrapPool(new Pool({ connectionString }), {
+				threshold: 10,
+				logger: false,
+				onLeak: (info) => leaks.push(info)
+			});
+			const pending =
+				mode === 'promise'
+					? pool.connect()
+					: new Promise((resolve, reject) => {
+							pool.connect((error, client) =>
+								error ? reject(error) : resolve(client)
+							);
+						});
+			const ending = pool.end();
+			const client = await pending;
+			try {
+				assert.equal(pool.ending, true);
+				assert.equal(pool.ended, false);
+				await delay(30);
+			} finally {
+				client.release();
+				await ending;
+			}
+			assert.equal(pool.ended, true);
+			assert.deepEqual(
+				leaks.map((info) => info.id),
+				[]
+			);
+		}
+	);
+}
+
 test(
 	'rejected setup reaches both consumers by identity without instrumenting a checkout',
 	live,
