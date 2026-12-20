@@ -53,6 +53,26 @@ test(
 );
 
 test(
+	'a fired timer should not retain the request store until release',
+	gc,
+	async () => {
+		const storage = new AsyncLocalStorage();
+		const refs = [];
+		let leaks = 0;
+		const pool = wrapPool(
+			{ connect: async () => ({ release() {} }) },
+			{ threshold: 1, sampleRate: 0, logger: false, onLeak: () => leaks++ }
+		);
+		const clients = await checkOutBatch(pool, storage, refs);
+		assert.equal(leaks, clients.length);
+		const held = await survivors(refs);
+		for (const client of clients) client.release();
+		assert.equal(await survivors(refs), 0);
+		assert.equal(held, 0);
+	}
+);
+
+test(
 	'a shared pending hook promise should not retain one request store per warning',
 	gc,
 	async () => {

@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { performance: nodePerformance } = require('node:perf_hooks');
 const { afterEach, test } = require('node:test');
+const checkoutClock = require('../fixtures/checkout-clock.cjs');
 const { wrapPool } = require('../../dist/cjs/index.js');
 
 const originalWarn = console.warn;
@@ -165,7 +166,7 @@ test('callback done clears tracking even when a third release read would throw',
 test('still warns and releases the client when stack capture is unavailable', async (t) => {
 	const messages = [];
 	console.warn = (message) => messages.push(message);
-	const timers = t.mock.method(globalThis, 'setTimeout');
+	const fireTimer = checkoutClock(t);
 	const pool = wrapPool({ connect: async () => ({ release() {} }) });
 	const original = Error.captureStackTrace;
 	let checkout;
@@ -176,7 +177,6 @@ test('still warns and releases the client when stack capture is unavailable', as
 		Error.captureStackTrace = original;
 	}
 	const client = await checkout;
-	const fireTimer = timers.mock.calls[0].arguments[0];
 	fireTimer();
 	client.release();
 	assert.match(messages[0], /internal stack capture failure/);
@@ -185,8 +185,10 @@ test('still warns and releases the client when stack capture is unavailable', as
 	assert.match(messages[2], /released after/);
 });
 
-test('a throwing console never changes a client release result', async () => {
+test('early release returns the original result without writing to the console', async () => {
+	let attempted = false;
 	console.warn = () => {
+		attempted = true;
 		throw new Error('closed output');
 	};
 	let released = false;
@@ -204,13 +206,14 @@ test('a throwing console never changes a client release result', async () => {
 	const wrapped = wrapPool(pool, { threshold: 1 });
 	const checkedOut = await wrapped.connect();
 	assert.equal(checkedOut.release(), 123);
+	assert.equal(attempted, false);
 	assert.equal(released, true);
 });
 
 test('fulfilled async hooks produce no internal diagnostics', async (t) => {
 	const diagnostics = [];
 	console.warn = (message) => diagnostics.push(message);
-	const timers = t.mock.method(globalThis, 'setTimeout');
+	const fireTimer = checkoutClock(t);
 	const events = [];
 	const pool = wrapPool(
 		{ connect: async () => ({ release() {} }) },
@@ -220,7 +223,6 @@ test('fulfilled async hooks produce no internal diagnostics', async (t) => {
 		}
 	);
 	const client = await pool.connect();
-	const fireTimer = timers.mock.calls[0].arguments[0];
 	fireTimer();
 	client.release();
 	assert.equal(events[0], 1);
@@ -233,7 +235,7 @@ test('fulfilled async hooks produce no internal diagnostics', async (t) => {
 test('a pending onLeak does not delay warnings or release, even if it later rejects', async (t) => {
 	const messages = [];
 	console.warn = (message) => messages.push(message);
-	const timers = t.mock.method(globalThis, 'setTimeout');
+	const fireTimer = checkoutClock(t);
 	let rejectHook;
 	const pending = new Promise((resolve, reject) => {
 		rejectHook = reject;
@@ -243,7 +245,6 @@ test('a pending onLeak does not delay warnings or release, even if it later reje
 		{ onLeak: () => pending }
 	);
 	const client = await pool.connect();
-	const fireTimer = timers.mock.calls[0].arguments[0];
 	fireTimer();
 	assert.match(messages[0], /possible connection leak/);
 	client.release();
@@ -258,7 +259,7 @@ test('a pending onLeak does not delay warnings or release, even if it later reje
 test('observes rejected function and object loggers and reports the failure once', async (t) => {
 	const diagnostics = [];
 	console.warn = (message) => diagnostics.push(message);
-	const timers = t.mock.method(globalThis, 'setTimeout');
+	const fireTimer = checkoutClock(t);
 	const messages = [];
 	async function warn(message) {
 		messages.push(message);
@@ -270,7 +271,6 @@ test('observes rejected function and object loggers and reports the failure once
 			{ logger, onLeak: async () => {} }
 		);
 		const client = await pool.connect();
-		const fireTimer = timers.mock.calls.at(-1).arguments[0];
 		fireTimer();
 		client.release();
 	}

@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const { performance: clock } = require('node:perf_hooks');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { wrapPool } = require('pg-gasket');
@@ -91,6 +92,48 @@ test('a failing console is exercised and cannot suppress the real release', asyn
 	const messages = output.mock.calls.map((call) => call.arguments[0]);
 	assert.match(messages[0], /possible connection leak/);
 	assert.match(messages.at(-1), /released after/);
+});
+
+test('an early timer must not turn into a below-threshold leak', async (t) => {
+	let now = 0;
+	t.mock.method(clock, 'now', () => now);
+	const timers = t.mock.method(globalThis, 'setTimeout');
+	const leaks = [];
+	const pool = wrapPool(
+		{ connect: async () => ({ release() {} }) },
+		{
+			threshold: 10.9,
+			logger: false,
+			onLeak: (info) => leaks.push(info.held)
+		}
+	);
+	const client = await pool.connect();
+	now = 10.2;
+	timers.mock.calls[0].arguments[0]();
+	const early = leaks.slice();
+	now = 11;
+	timers.mock.calls.at(-1).arguments[0]();
+	client.release();
+	assert.deepEqual(early, []);
+	assert.deepEqual(leaks, [11]);
+});
+
+test('synchronous release from onLeak logs the warning before its follow-up', async () => {
+	let client;
+	const logs = [];
+	const pool = wrapPool(
+		{ connect: async () => ({ release() {} }) },
+		{
+			threshold: 1,
+			logger: (message) => logs.push(message.split('\n')[0]),
+			onLeak: () => client.release()
+		}
+	);
+	client = await pool.connect();
+	await delay(15);
+	assert.equal(logs.length, 2);
+	assert.match(logs[0], /possible connection leak/);
+	assert.match(logs[1], /released after/);
 });
 
 test('a reused release method never accumulates nested hooks', async () => {

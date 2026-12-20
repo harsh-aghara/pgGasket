@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { performance: nodePerformance } = require('node:perf_hooks');
 const { afterEach, test } = require('node:test');
+const checkoutClock = require('../fixtures/checkout-clock.cjs');
 const { wrapPool } = require('../../dist/cjs/index.js');
 const { MockPool } = require('../fixtures/mock-pool.cjs');
 
@@ -293,7 +294,7 @@ test('invokes onLeak callback with structured leak details', async () => {
 
 test('reports invalid pool counts as unavailable without coercing values', async (t) => {
 	captureWarnings();
-	const timers = t.mock.method(globalThis, 'setTimeout');
+	const fireTimer = checkoutClock(t);
 	const raw = { connect: async () => ({ release() {} }), idleCount: 0 };
 	const counts = [];
 	const pool = wrapPool(raw, { onLeak: (info) => counts.push(info.pool) });
@@ -313,7 +314,6 @@ test('reports invalid pool counts as unavailable without coercing values', async
 	]) {
 		raw.totalCount = value;
 		const client = await pool.connect();
-		const fireTimer = timers.mock.calls.at(-1).arguments[0];
 		fireTimer();
 		assert.deepEqual(counts.at(-1), { total: null, idle: 0, waiting: null });
 		assert.match(
@@ -326,7 +326,7 @@ test('reports invalid pool counts as unavailable without coercing values', async
 
 test('isolates throwing pool getters and reports their failure only once', async (t) => {
 	captureWarnings();
-	const timers = t.mock.method(globalThis, 'setTimeout');
+	const fireTimer = checkoutClock(t);
 	const raw = {
 		connect: async () => ({ release() {} }),
 		totalCount: 20,
@@ -341,7 +341,7 @@ test('isolates throwing pool getters and reports their failure only once', async
 	};
 	Object.defineProperty(raw, 'idleCount', unavailable);
 	const first = await pool.connect();
-	timers.mock.calls.at(-1).arguments[0]();
+	fireTimer();
 	assert.deepEqual(counts[0], { total: 20, idle: null, waiting: 3 });
 	assert.match(warnings.at(-1), /pool: total=20, idle=unavailable, waiting=3$/);
 	first.release();
@@ -349,7 +349,7 @@ test('isolates throwing pool getters and reports their failure only once', async
 	Object.defineProperty(raw, 'totalCount', unavailable);
 	Object.defineProperty(raw, 'waitingCount', unavailable);
 	const second = await pool.connect();
-	timers.mock.calls.at(-1).arguments[0]();
+	fireTimer();
 	assert.deepEqual(counts[1], { total: null, idle: null, waiting: null });
 	assert.match(warnings.at(-1), /possible connection leak/);
 	second.release();

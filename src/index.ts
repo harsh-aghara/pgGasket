@@ -42,7 +42,8 @@ type Entry = {
 	client: ClientLike;
 	holder?: StackHolder;
 	started: number;
-	warned: boolean;
+	phase: 'waiting' | 'reporting' | 'warned';
+	releasedAfter?: number;
 	timer?: ReturnType<typeof setTimeout>;
 };
 type Logger = false | ((message: string) => void);
@@ -391,21 +392,21 @@ function instrument(
 			this: unknown,
 			...args: unknown[]
 		): unknown {
+			let entry: Entry | undefined;
 			let held: number | undefined;
 			try {
-				const entry = clearEntry(state, id);
-				if (entry?.warned) held = elapsed(entry);
+				entry = clearEntry(state, id);
+				if (entry && entry.phase !== 'waiting') held = elapsed(entry);
 			} catch (error) {
 				runtimeDiagnostic('release bookkeeping', error);
 			}
 
 			const result = Reflect.apply(release, this, args);
-			// Only pg's synchronous void return confirms release here.
-			if (held !== undefined && result === undefined)
-				safeWarn(
-					`pg-gasket: checkout ${id} released after ${held}ms`,
-					state.config.logger
-				);
+			/* A returned promise can still reject, so only pg's void return confirms release. */
+			if (entry && held !== undefined && result === undefined) {
+				if (entry.phase === 'reporting') entry.releasedAfter = held;
+				else releaseNote(state, entry.id, held);
+			}
 			return result;
 		};
 		try {
@@ -451,17 +452,12 @@ function register(
 		client,
 		holder,
 		started: performance.now(),
-		warned: false
+		phase: 'waiting'
 	};
 	state.entries.set(id, entry);
 	try {
 		state.clients.set(client, id);
-		entry.timer = setTimeout(
-			() => reportLeak(state, id),
-			state.config.threshold
-		);
-		const timerWithUnref = entry.timer as unknown as { unref?: () => unknown };
-		if (typeof timerWithUnref.unref === 'function') timerWithUnref.unref();
+		schedule(state, entry, state.config.threshold);
 	} catch (error) {
 		clearEntry(state, id);
 		runtimeDiagnostic('timer creation', error);
@@ -481,43 +477,60 @@ function clearEntry(state: State, id: number | undefined): Entry | undefined {
 	return entry;
 }
 
+function schedule(state: State, entry: Entry, delay: number): void {
+	const { id } = entry;
+	entry.timer = setTimeout(() => reportLeak(state, id), Math.ceil(delay));
+	entry.timer.unref?.();
+}
+
+function releaseNote(state: State, id: number, held: number): void {
+	safeWarn(
+		`pg-gasket: checkout ${id} released after ${held}ms`,
+		state.config.logger
+	);
+}
+
 function reportLeak(state: State, id: number): void {
+	const entry = state.entries.get(id);
+	if (!entry || entry.phase !== 'waiting') return;
+	/* Even after firing, a timeout can retain the request's AsyncLocalStorage store. */
+	entry.timer = undefined;
 	try {
-		const entry = state.entries.get(id);
-		if (!entry || entry.warned) return;
-		entry.warned = true;
+		const { threshold, logger, onLeak } = state.config;
+		const duration = performance.now() - entry.started;
+		if (duration < threshold) {
+			schedule(state, entry, threshold - duration);
+			return;
+		}
+		entry.phase = 'reporting';
+		const held = Math.floor(duration);
 		const stack = readStack(entry.holder);
 		entry.holder = undefined;
 		const counts = poolCounts(state.pool);
 		const { total, idle, waiting } = counts;
-		const held = elapsed(entry);
-
-		if (typeof state.config.onLeak === 'function') {
-			try {
-				state.config.onLeak({
-					id: entry.id,
-					held,
-					threshold: state.config.threshold,
-					stack,
-					pool: counts
-				});
-			} catch (error) {
-				runtimeDiagnostic('onLeak callback', error);
-			}
+		try {
+			onLeak?.({ id, held, threshold, stack, pool: counts });
+		} catch (error) {
+			runtimeDiagnostic('onLeak callback', error);
 		}
 
 		safeWarn(
 			[
 				'pg-gasket: possible connection leak',
-				`checkout: ${entry.id}`,
+				`checkout: ${id}`,
 				`held: ${held}ms`,
-				`threshold: ${state.config.threshold}ms`,
+				`threshold: ${threshold}ms`,
 				stack || 'stack: unavailable',
 				`pool: total=${total ?? 'unavailable'}, idle=${idle ?? 'unavailable'}, waiting=${waiting ?? 'unavailable'}`
 			].join('\n'),
-			state.config.logger
+			logger
 		);
+		entry.phase = 'warned';
+		/* A release inside onLeak must not log its follow-up before the warning. */
+		if (entry.releasedAfter !== undefined)
+			releaseNote(state, id, entry.releasedAfter);
 	} catch (error) {
+		clearEntry(state, id);
 		runtimeDiagnostic('timer callback', error);
 	}
 }
