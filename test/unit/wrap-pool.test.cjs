@@ -170,6 +170,29 @@ test('passes pg-pool double release errors through unchanged', async () => {
 	assert.deepEqual(warnings, []);
 });
 
+test('fractional sampling only affects the stack attached to a warning', async (t) => {
+	const fireTimer = checkoutClock(t);
+	const leaks = [];
+	const pool = wrapPool(new MockPool(), {
+		logger: false,
+		sampleRate: 0.1,
+		onLeak: (info) => leaks.push(info)
+	});
+	const random = t.mock.method(Math, 'random', () => 0.1);
+	random.mock.mockImplementationOnce(() => 0.09);
+
+	for (let i = 0; i < 2; i++) {
+		const client = await pool.connect();
+		fireTimer();
+		client.release();
+	}
+
+	assert.equal(leaks.length, 2);
+	assert.match(leaks[0].stack, /wrap-pool\.test\.cjs/);
+	assert.doesNotMatch(leaks[0].stack, /gasketConnect/);
+	assert.equal(leaks[1].stack, undefined);
+});
+
 test('unsampled warnings omit stacks and invalid options fail open', async () => {
 	captureWarnings();
 	const pool = wrapPool(new MockPool(), {

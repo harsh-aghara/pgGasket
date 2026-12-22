@@ -106,7 +106,21 @@ function createProxy<T extends object>(pool: T, options?: GasketOptions): T {
 				const owner = receiverState(this, state);
 				if (!owner || owner.ended)
 					return Reflect.apply(original, owner?.pool ?? this, args);
-				const holder = sampleStack(owner.config.sampleRate, gasketConnect);
+				/* A separate capture helper adds a frame for V8 to walk on every sample. */
+				const { sampleRate } = owner.config;
+				let holder: StackHolder | undefined;
+				try {
+					if (
+						sampleRate === 1 ||
+						(sampleRate > 0 && Math.random() < sampleRate)
+					) {
+						holder = {};
+						Error.captureStackTrace(holder, gasketConnect);
+					}
+				} catch (error) {
+					holder = undefined;
+					runtimeDiagnostic('stack capture', error);
+				}
 				return acquire(owner, original, args, holder);
 			}
 	);
@@ -522,22 +536,6 @@ function reportLeak(state: State, id: number): void {
 	} catch (error) {
 		clearEntry(state, id);
 		runtimeDiagnostic('timer callback', error);
-	}
-}
-
-function sampleStack(
-	sampleRate: number,
-	boundary: (...args: unknown[]) => unknown
-): StackHolder | undefined {
-	try {
-		if (sampleRate === 0 || (sampleRate < 1 && Math.random() >= sampleRate))
-			return undefined;
-		const holder: StackHolder = {};
-		Error.captureStackTrace(holder, boundary);
-		return holder;
-	} catch (error) {
-		runtimeDiagnostic('stack capture', error);
-		return undefined;
 	}
 }
 
