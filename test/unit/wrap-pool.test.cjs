@@ -282,6 +282,20 @@ test('routes warnings to a custom object logger with a warn method', async () =>
 	client.release();
 });
 
+test('skips stack sampling when both warning outputs are disabled', async (t) => {
+	const capture = t.mock.method(Error, 'captureStackTrace');
+	const random = t.mock.method(Math, 'random', () => 0);
+
+	for (const sampleRate of [1, 0.1]) {
+		const pool = wrapPool(new MockPool(), { logger: false, sampleRate });
+		const client = await pool.connect();
+		client.release();
+	}
+
+	assert.equal(capture.mock.calls.length, 0);
+	assert.equal(random.mock.calls.length, 0);
+});
+
 test('suppresses text warnings when logger is set to false', async () => {
 	captureWarnings();
 	const pool = wrapPool(new MockPool(), {

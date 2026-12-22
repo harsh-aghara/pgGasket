@@ -37,7 +37,7 @@ Wrap your `pg.Pool` once at application startup. Use the returned pool throughou
 
 ## Features
 
-- **Lazy stack formatting.** Each tracked checkout has a release hook and a timer. Stack capture also costs time and memory. V8 formats the stack only for a warning. Set `sampleRate: 0` to skip capture.
+- **Lazy stack formatting.** Each tracked checkout has a release hook and a timer. Stack capture also costs time and memory. V8 formats the stack only for a warning. Set `sampleRate: 0` to skip capture. pg-gasket also skips capture when `logger: false` and no `onLeak` callback is configured.
 - **Fail-open instrumentation.** A failed hook or warning output does not evict clients or close sockets. Upstream connection and release errors propagate.
 - **Query exclusion.** The standard `pool.query()` path manages its own checkouts and bypasses tracking.
 - **Structured events.** Use `onLeak` to send durations, pool counts and sampled stacks to your monitoring system.

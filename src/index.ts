@@ -357,6 +357,7 @@ function resolveOptions(
 			logger
 		);
 	}
+	if (logger === false && !config.onLeak) config.sampleRate = 0;
 	return Object.freeze(config);
 }
 
