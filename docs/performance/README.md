@@ -41,9 +41,41 @@ The chart shows medians across four rounds with one caller and no SQL. Timings e
 
 </details>
 
+## Latency and contention
+
+These measurements come from the [archived run](https://github.com/harsh-aghara/pgGasket/blob/3bc3c00/docs/performance/optimization-report.md) on 24 December 2026. The [recorded build hash](https://github.com/harsh-aghara/pgGasket/blob/3bc3c00/docs/performance/results/environment.txt) matches the CommonJS build at `d5f59e1`. In the [measurement table](https://github.com/harsh-aghara/pgGasket/blob/3bc3c00/docs/performance/results/summary.tsv), compare `raw`, `new` and `new0`.
+
+With four callers and four connections, these are the median per-round **p95 / p99** times across 12 rounds. They include the full operation from acquisition through release.
+
+| Workload                   |      Raw pg |     Default | `sampleRate: 0` |
+| -------------------------- | ----------: | ----------: | --------------: |
+| Indexed read (µs)          |   139 / 219 |   183 / 314 |       147 / 253 |
+| Read-only transaction (µs) | 334 / 2,069 | 414 / 2,246 |     395 / 2,941 |
+
+Disabling stack capture increased median throughput here, but transaction p99 was highest with stacks disabled.
+
+### More callers than connections
+
+In a separate four-round experiment, the same indexed lookup ran through either standard `pool.query()` or explicit checkout and release. Each cell shows **reads/s**. Waiting for a free connection counts toward the measured time.
+
+| Call              | Callers | Connections | Raw pg | Default | `sampleRate: 0` |
+| ----------------- | ------: | ----------: | -----: | ------: | --------------: |
+| `pool.query()`    |       1 |           4 | 12,651 |  11,390 |          11,652 |
+| `pool.query()`    |       4 |           4 | 33,410 |  33,331 |          31,337 |
+| `pool.query()`    |      16 |           4 | 36,087 |  36,929 |          37,209 |
+| Explicit checkout |      16 |           4 | 35,530 |  24,847 |          31,574 |
+| Explicit checkout |      64 |           2 | 27,152 |  24,161 |          26,422 |
+
+Standard queries bypass tracking in both wrapper configurations. Their results varied in both directions across caller counts. Four rounds are too few to establish a consistent difference.
+
+### Memory and simultaneous warnings
+
+- The [default monitoring run](https://github.com/harsh-aghara/pgGasket/blob/3bc3c00/docs/performance/results/long.jsonl) completed three million checkout cycles, including 150,000 reads. After forced garbage collection, live heap measured 6.065 MiB at one million cycles and 6.103 MiB at three million. Zero tracking entries remained at the final checkpoint. This short run cannot establish long-term memory stability.
+- The [synthetic warning test](https://github.com/harsh-aghara/pgGasket/blob/3bc3c00/docs/performance/results/resources.jsonl) used eight waves of 512 concurrent checkouts for each of nine hook and sampling configurations. All 36,864 expected primary events arrived. The latest warning ran 14 ms past the 2 ms threshold.
+
 ## Reproduce the results
 
-The published run used Node.js 22, pg 8.23 and PostgreSQL 18 over a local Unix socket. Results vary with stack depth, query cost and network latency.
+The published run used a Core i5-13500H in power-saver mode, Node.js 22.23.5, pg 8.23.1 and PostgreSQL 18.7 over a local Unix socket. Results vary with stack depth, query cost and network latency. The commands below cover the checkout, SQL and CPU sampling tables. See the [original commands](https://github.com/harsh-aghara/pgGasket/blob/3bc3c00/docs/performance/optimization-report.md#reproduction) for the additional experiments.
 
 On Linux, put Node.js, npm, `taskset` and PostgreSQL tools (`initdb`, `pg_ctl`, `postgres`, `psql`) on `PATH`. Run from the repository root as a non-root user.
 

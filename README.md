@@ -1,8 +1,6 @@
 # pg-gasket
 
-<p align="left">
-  <strong>Catch forgotten <code>client.release()</code> calls before your PostgreSQL pool runs out of breath.</strong>
-</p>
+Find the line that checked out a PostgreSQL client and see how many requests are waiting for a connection.
 
 <p align="left">
   <a href="https://github.com/harsh-aghara/pgGasket/actions/workflows/ci.yml">
@@ -14,72 +12,75 @@
   <img src="https://img.shields.io/badge/dependencies-0-success.svg" alt="Zero Dependencies" />
 </p>
 
----
+[Quick start](#quick-start) · [Coverage](#what-gets-tracked) · [Benchmarks](#benchmarks) · [Configuration](#configuration) · [Limits](#operational-limits)
 
-## The Problem
+## When the pool fills up
 
-When using [`node-postgres`](https://github.com/brianc/node-postgres), acquiring a client from the connection pool requires returning it when done:
+In this run, one request held the only client for 250 ms. A second query had to wait. The [same script](scripts/checkout-demo.cjs) ran twice against PostgreSQL 18.7, first with raw `pg`, then with a 100 ms warning threshold.
 
-```js
-const client = await pool.connect();
-try {
-	await client.query('SELECT 1');
-} finally {
-	client.release(); // Forgetting this line starves the pool!
-}
+```text
+Raw pg
+Second query queued
+Second query completed
+
+With pg-gasket
+Second query queued
+pg-gasket: possible connection leak
+checkout: 1
+held: 102ms
+threshold: 100ms
+stack:
+    at run (scripts/checkout-demo.cjs:11:29)
+    at scripts/checkout-demo.cjs:28:23
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+pool: total=1, idle=0, waiting=1
+pg-gasket: checkout 1 released after 251ms
+Second query completed
 ```
 
-A missing `finally` block or an early `return` can quietly keep a connection checked out indefinitely. Under load, connection pools exhaust their capacity, new queries hang forever, and debugging across hundreds of endpoints to find _which_ request leaked the client is notoriously painful.
+The script prints the headings and query status. pg-gasket supplies the warning and release message. The paths above are relative to the repository root.
 
-## The Solution
+Start at `checkout-demo.cjs:11`. The stack points to the code **holding the client**. The waiting query completed once that code released it. A slow transaction can produce the same warning as a forgotten release.
 
-Wrap your `pg.Pool` once at application startup. Use the returned pool throughout your application. Each explicit checkout held past the threshold can produce one warning, including a sampled call stack when V8 supplies one. A long checkout may be intentional. Your application remains responsible for releasing it.
+## Quick start
 
----
-
-## Features
-
-- **Lazy stack formatting.** Each tracked checkout has a release hook and a timer. Stack capture also costs time and memory. V8 formats the stack only for a warning. Set `sampleRate: 0` to skip capture. pg-gasket also skips capture when `logger: false` and no `onLeak` callback is configured.
-- **Fail-open instrumentation.** A failed hook or warning output does not evict clients or close sockets. Upstream connection and release errors propagate.
-- **Query exclusion.** The standard `pool.query()` path manages its own checkouts and bypasses tracking.
-- **Structured events.** Use `onLeak` to send durations, pool counts and sampled stacks to your monitoring system.
-- **Process exit.** An unreferenced leak timer alone cannot keep Node running. A database socket or work started by your hooks can.
-- **Zero runtime dependencies.** CommonJS and ES module imports share one implementation.
-
----
-
-## Installation
+Requires Node.js 18+ and `pg` 8.x. To try this checkout before publication, run these commands from the repository root with a development database configured through the usual `PG*` environment variables.
 
 ```sh
-# npm
-npm install pg-gasket
-
-# pnpm
-pnpm add pg-gasket
-
-# yarn
-yarn add pg-gasket
-
-# bun
-bun add pg-gasket
+npm ci --ignore-scripts
+npm run build
+node scripts/checkout-demo.cjs
 ```
 
-_(Note: `pg` is an optional peer dependency; `pg-gasket` works with `pg` `^8.0.0`.)_
+To install this build in another project, run `npm pack --ignore-scripts` after building, then install the resulting archive alongside `pg` in your application.
 
----
+```sh
+npm install pg@8 /path/to/pg-gasket-1.0.0.tgz
+```
 
-## Quick Start
-
-### ES Modules / TypeScript
+Wrap the pool once at startup and use the returned pool throughout your application.
 
 ```ts
 import { Pool } from 'pg';
 import { wrapPool } from 'pg-gasket';
 
-const pool = wrapPool(new Pool(), {
-	threshold: 5000 // warn if a checkout is held > 5 seconds
-});
+export const pool = wrapPool(new Pool(), { threshold: 5000 });
+```
 
+For CommonJS, use `const { wrapPool } = require('pg-gasket')`. The package includes TypeScript declarations and has no runtime dependencies.
+
+## What gets tracked?
+
+| Call                                              | Monitoring                              |
+| ------------------------------------------------- | --------------------------------------- |
+| `await pool.connect()`                            | Until `client.release()`                |
+| `pool.connect((err, client, done) => …)`          | Until `done()` or `client.release()`    |
+| Standard `pool.query()`                           | Skipped. pg handles release internally. |
+| Original unwrapped pool or standalone `pg.Client` | Skipped                                 |
+
+If you only use standard `pool.query()`, pg-gasket won't report slow queries. For explicit checkouts, keep releasing clients in `finally`. pg-gasket never reclaims them.
+
+```js
 const client = await pool.connect();
 try {
 	await client.query('SELECT 1');
@@ -88,52 +89,38 @@ try {
 }
 ```
 
-### CommonJS
+## How it works
 
-```js
-const { Pool } = require('pg');
-const { wrapPool } = require('pg-gasket');
+![The timer starts when pg hands over a client. Early release cancels it. An overdue checkout triggers one warning and a later release can produce a follow-up.](docs/checkout.svg)
 
-const pool = wrapPool(new Pool(), {
-	threshold: 5000
-});
-```
+The proxy captures the call site when you call `connect()`. The timer starts when pg delivers the client, so waiting in the pool queue does not count. pg-gasket checks elapsed time before warning. A busy event loop can delay a warning, and releasing the client before the timer runs cancels it.
 
----
+The returned client is the original pg client. Either `client.release()` or the callback's `done()` clears tracking and delegates to pg. Calling `pool.end()` cancels monitoring, including pending acquisitions that complete during shutdown. pg still waits for checked-out clients to be released.
 
-## What a Warning Looks Like
+Each checkout can trigger one warning. The hold time includes application work between queries. A normal release returning `undefined` produces a follow-up after a text warning. A thrown release or a custom return value skips that message. Errors from pg propagate to the caller.
 
-When a connection checkout exceeds the configured threshold, `pg-gasket` outputs a structured warning:
+## Benchmarks
 
-```
-pg-gasket: possible connection leak
-checkout: 1
-held: 5012ms
-threshold: 5000ms
-stack:
-    at checkoutConnection (/app/services/billing.js:42:24)
-    at processInvoice (/app/routes/invoices.js:18:9)
-    at Layer.handle [as handle_request] (/app/node_modules/express/lib/router/layer.js:95:5)
-pool: total=10, idle=0, waiting=3
-```
+On four warm local connections, default stack capture added **7.60 µs** to median checkout time. With `sampleRate: 0`, monitoring added **1.34 µs** and still emitted overdue warnings.
 
-Each count in `info.pool` is a non-negative safe integer or `null`. If a count is missing, invalid, or throws when read, the warning shows `unavailable` for that field. Other counts keep their values, including zero.
+| Median across 12 rounds                |  Raw pg |         Default | `sampleRate: 0` |
+| -------------------------------------- | ------: | --------------: | --------------: |
+| Checkout, one caller                   | 1.28 µs |         8.88 µs |         2.62 µs |
+| Release, one caller                    | 0.25 µs |         0.41 µs |         0.39 µs |
+| Indexed reads/s, four callers          |  39,590 | 28,899 (−27.0%) |  35,767 (−9.7%) |
+| Read-only transactions/s, four callers |  16,300 | 13,514 (−17.1%) | 14,379 (−11.8%) |
 
-```text
-pool: total=10, idle=0, waiting=unavailable
-```
+These short queries used explicit checkouts over a local Unix socket. In a separate four-round test, standard `pool.query()` handled 33,410 reads/s with raw pg and 33,331 with the default wrapper at four callers. Results varied with concurrency.
 
-After a leak warning, pg-gasket logs one follow-up when `client.release()` or `done()` returns normally with `undefined`, as in `pg`. It skips the note if the call throws or returns a custom value such as a promise.
+### Choosing a sampling rate
 
-```
-pg-gasket: checkout 1 released after 5230ms
-```
+Sampling affects which warnings include a stack. At `sampleRate: 0.1`, about one checkout in ten gets a stack. Node used 6.12 µs of CPU per checkout and release at that rate, down from 11.67 µs at full sampling. This test used one caller without SQL or warning output.
 
-The duration covers the entire checkout, including time between queries and time spent in application code. pg-gasket uses a monotonic clock and reports whole milliseconds, so system clock adjustments do not change the reported duration.
+![CPU per checkout and release at different sampling rates, from 5.08 µs at 0% to 11.67 µs at 100%.](docs/performance/sampling-cpu.svg)
 
----
+[SQL throughput chart, tail latency, saturation, memory and warning tests](docs/performance/README.md) · [Reproduce the main tables](docs/performance/README.md#reproduce-the-results)
 
-## Configuration Options
+## Configuration
 
 Pass an options object as the second argument to `wrapPool(pool, options)`:
 
@@ -144,9 +131,9 @@ Pass an options object as the second argument to `wrapPool(pool, options)`:
 | `logger`     | `Function` \| `Object` \| `false` | `console.warn` | Custom logger function `(msg) => void`, logger object with a `.warn(msg)` method (e.g. Pino, Winston), or `false` to suppress text warnings.         |
 | `onLeak`     | `(info: LeakInfo) => void`        | `undefined`    | Callback invoked with structured data when a connection leak is detected. Ideal for APM and metrics systems.                                         |
 
----
+Pool counts in `info.pool` are non-negative safe integers or `null`. Missing, invalid or throwing fields display as `unavailable` in text warnings.
 
-## Observability & APM Integration
+## Structured logging
 
 Use the `onLeak` callback to forward structured leak events to your metrics or APM provider:
 
@@ -187,16 +174,9 @@ const pool = wrapPool(new Pool(), {
 
 Return the promise from your hook or `await` it inside an async hook. For example, use `onLeak: (info) => sendToMonitoring(info)`. If you start background work without returning or awaiting it, your code must handle any rejection. pg-gasket reports the first failure per category (`onLeak callback` or `warning output`) through `console.warn`.
 
----
+## Operational limits
 
-## How It Works
-
-The proxy captures the call site when you call `connect()`. The timer starts when pg delivers the client, so waiting in the pool queue does not count. pg-gasket checks elapsed time before warning. A busy event loop can delay a warning, and releasing the client before the timer runs cancels it.
-
-The returned client is the original pg client. Either `client.release()` or the callback's `done()` clears tracking and delegates to pg. Calling `pool.end()` cancels monitoring, including pending acquisitions that complete during shutdown. pg still waits for checked-out clients to be released.
-
-### Operational limits
-
+- Monitoring timers are unreferenced. Database sockets and work started by hooks can still keep Node running.
 - Each pool tracks up to 1,000 simultaneous checkouts. Further checkouts pass through untracked until capacity returns. Queued acquisitions can retain sampled stacks outside this limit.
 - A fixed, non-writable own `connect` method or a release method that cannot be replaced prevents tracking. pg-gasket reports a diagnostic and leaves the connection usable.
 - Calling the raw pool directly bypasses the proxy. Rewrapping the same pool reuses the initial configuration.
@@ -204,19 +184,9 @@ The returned client is the original pg client. Either `client.release()` or the 
 
 For in-depth architectural details, see [docs/architecture.md](docs/architecture.md).
 
----
+## Testing
 
-## Benchmarks
-
-In a local benchmark with four warm connections, pg-gasket added **7.60 µs** to median `pool.connect()` time by default and **1.34 µs** with `sampleRate: 0`. Disabling stack capture keeps overdue warnings enabled. Standard `pool.query()` bypasses tracking.
-
-![Default monitoring retained 73% of raw pg throughput for indexed reads and 83% for read-only transactions. With stacks disabled, it retained 90% and 88%.](docs/performance/sql-throughput.svg)
-
-![Node CPU per checkout and release rose from 5.08 µs at 0% sampling to 11.67 µs at 100%. Raw pg used 3.24 µs.](docs/performance/sampling-cpu.svg)
-
-[See benchmark tables and reproduction steps](docs/performance/)
-
----
+The [CI workflow](.github/workflows/ci.yml) covers unit tests, PostgreSQL integration and package installation. See the [test instructions](CONTRIBUTING.md) to run checks locally.
 
 ## Contributing
 

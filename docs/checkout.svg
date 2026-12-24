@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="212" viewBox="0 0 800 212" role="img" aria-labelledby="title desc">
+  <title id="title">Two checkout lifetimes</title>
+  <desc id="desc">Both timers start on acquisition. Returning early cancels the timer. Holding past the threshold triggers a warning until the client is returned.</desc>
+  <rect width="800" height="212" rx="12" fill="#f5f8fc"/>
+  <g font-family="DejaVu Sans, sans-serif" font-size="16" fill="#142d48">
+    <g font-weight="bold">
+      <text x="26" y="38">Client acquired</text>
+      <text x="438" y="38" text-anchor="middle">Warning threshold</text>
+    </g>
+    <path d="M438 52V190" stroke="#8a9cae" stroke-width="2" stroke-dasharray="5 5"/>
+    <path d="M36 83H260 M36 157H438" stroke="#2368a2" stroke-width="5"/>
+    <path d="M438 157H680" stroke="#b45309" stroke-width="5"/>
+    <g fill="#2368a2"><circle cx="36" cy="83" r="8"/><circle cx="36" cy="157" r="8"/></g>
+    <g fill="#007567"><circle cx="260" cy="83" r="8"/><circle cx="680" cy="157" r="8"/></g>
+    <circle cx="438" cy="157" r="8" fill="#b45309"/>
+    <text x="278" y="89" fill="#007567">Released</text>
+    <text x="460" y="89">Timer cancelled</text>
+    <text x="438" y="137" text-anchor="middle" fill="#994207">Warn once</text>
+    <text x="680" y="137" text-anchor="middle" fill="#007567">Released</text>
+    <text x="680" y="190" text-anchor="middle">Log hold time</text>
+  </g>
+</svg>
