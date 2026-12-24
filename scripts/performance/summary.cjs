@@ -71,12 +71,13 @@ const columns = [
 emit(...columns);
 for (const [task, group] of groups) {
 	const raw = group.get('raw');
+	const compare = [...group.keys()].some((mode) => mode.startsWith('old'));
 	const ops = (set) => median(Array.from(set.values(), (v) => v.opsPerSec));
 	for (const [mode, set] of group) {
 		const old = mode.startsWith('new')
 			? group.get('old' + mode.slice(3))
 			: null;
-		if (mode.startsWith('new')) assert.equal(old?.size, set.size);
+		if (compare && mode.startsWith('new')) assert.equal(old?.size, set.size);
 		if (raw) assert.equal(raw.size, set.size);
 		const values = [...set.values()];
 		const paired = [];

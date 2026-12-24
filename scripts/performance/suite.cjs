@@ -1,12 +1,12 @@
 'use strict';
 const { execFileSync } = require('node:child_process');
 const { resolve } = require('node:path');
-const { loadavg, freemem } = require('node:os');
+const { freemem } = require('node:os');
 const assert = require('node:assert/strict');
 const [stage, baseline, rounds] = process.argv.slice(2);
 assert.match(process.env.PGHOST, /^\/tmp\/gasket-opt\.[a-zA-Z0-9]+$/);
 const builds = {
-	old: resolve(baseline),
+	old: baseline && resolve(baseline),
 	new: resolve(process.env.CANDIDATE || 'dist/cjs/index.js')
 };
 function run(file, options, build) {
@@ -28,9 +28,7 @@ function run(file, options, build) {
 			stdio: ['ignore', 'pipe', 'inherit']
 		}
 	);
-	console.log(
-		JSON.stringify({ ...options, load: loadavg()[0], ...JSON.parse(output) })
-	);
+	console.log(JSON.stringify({ ...options, ...JSON.parse(output) }));
 }
 const trials = Number(rounds || 6);
 const cases = ['raw', 'old', 'new', 'old0', 'new0'];
@@ -42,6 +40,7 @@ function bench(
 	modes = cases,
 	file = 'worker'
 ) {
+	if (!baseline) modes = modes.filter((mode) => !mode.startsWith('old'));
 	for (let i = 0; i < trials; i++) {
 		const j =
 			(Math.floor(i / 2) +
@@ -63,7 +62,7 @@ function bench(
 					rate: rate ? Number(rate) : undefined,
 					round: i + 1
 				},
-				mode.startsWith('new') && stage !== 'aa' ? 'new' : 'old'
+				!baseline || (mode.startsWith('new') && stage !== 'aa') ? 'new' : 'old'
 			);
 		}
 	}
@@ -77,7 +76,7 @@ if (stage === 'aa') {
 } else if (stage === 'core') {
 	bench('checkout', 1, 65536);
 	bench('read', 4, 16384);
-	bench('mock', 1, 100000);
+	if (baseline) bench('mock', 1, 100000);
 	bench('transaction', 4, 4096);
 } else if (stage === 'matrix') {
 	for (const [c, k] of [

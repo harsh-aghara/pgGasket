@@ -4,6 +4,7 @@ dist/
 npm-debug.log*
 .DS_Store
 coverage/
+docs/performance/results/
 *.log
 .env
 .env.*
