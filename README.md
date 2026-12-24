@@ -210,7 +210,11 @@ For in-depth architectural details, see [docs/architecture.md](docs/architecture
 
 In a local benchmark with four warm connections, pg-gasket added **7.60 µs** to median `pool.connect()` time by default and **1.34 µs** with `sampleRate: 0`. Disabling stack capture keeps overdue warnings enabled. Standard `pool.query()` bypasses tracking.
 
-[See benchmark results, charts, and reproduction steps](docs/performance/)
+![Default monitoring retained 73% of raw pg throughput for indexed reads and 83% for read-only transactions. With stacks disabled, it retained 90% and 88%.](docs/performance/sql-throughput.svg)
+
+![Node CPU per checkout and release rose from 5.08 µs at 0% sampling to 11.67 µs at 100%. Raw pg used 3.24 µs.](docs/performance/sampling-cpu.svg)
+
+[See benchmark tables and reproduction steps](docs/performance/)
 
 ---
 
