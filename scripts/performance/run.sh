@@ -1,10 +1,10 @@
 #!/bin/sh
 # Linux, from the repository root. Output goes to a new directory.
 set -eu
-stage=${1:-all}
+stage=${1:-readme}
 case "$stage" in
- all|core|aa|matrix|rates|confirm|http|resources|profile|focus|test) ;;
- *) echo 'expected all, core, aa, matrix, rates, confirm, http, resources, profile, focus or test' >&2; exit 2;;
+ readme|all|core|aa|matrix|rates|confirm|http|resources|profile|focus|test) ;;
+ *) echo 'expected readme, all, core, aa, matrix, rates, confirm, http, resources, profile, focus or test' >&2; exit 2;;
 esac
 out=${2:-$(mktemp -d /tmp/gasket-results.XXXXXXXX)}
 [ -z "${2:-}" ] || mkdir "$out"
@@ -12,54 +12,46 @@ echo "Recording $stage in $out" >&2
 tmp=$(mktemp -d /tmp/gasket-opt.XXXXXXXX)
 cleanup(){
  if [ -f "$tmp/db/postmaster.pid" ]; then
-  pg_ctl -D "$tmp/db" -m fast -w -t 30 stop >&2 || return 1
+  pg_ctl -s -D "$tmp/db" -m fast -w -t 30 stop >&2 || return 1
  fi
  rm -rf -- "$tmp"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
-baseline=045868eda9f1f66e0d597e424801d219b3dc6ebb
-git archive "$baseline" > "$tmp/tree.tar"
-tar -xf "$tmp/tree.tar" -C "$tmp"
-ln -s "$PWD/node_modules" "$tmp/node_modules"
-(cd "$tmp" && npm run build)
-npm run build
-cmp "$tmp/dist/types/index.d.ts" dist/types/index.d.ts
-base=$tmp/dist/cjs/index.js
+npm run build --silent
+base=
+data=$out
+if [ "$stage" = readme ]; then
+ data=$tmp
+else
+ baseline=045868eda9f1f66e0d597e424801d219b3dc6ebb
+ git archive "$baseline" > "$tmp/tree.tar"
+ tar -xf "$tmp/tree.tar" -C "$tmp"
+ ln -s "$PWD/node_modules" "$tmp/node_modules"
+ (cd "$tmp" && npm run build)
+ cmp "$tmp/dist/types/index.d.ts" dist/types/index.d.ts
+ base=$tmp/dist/cjs/index.js
+fi
 app=$PWD/dist/cjs/index.js
 s=scripts/performance
-node_cpus=${NODE_CPUS:-4,6}
-pg_cpus=${PG_CPUS:-0,2}
-load_cpus=${LOAD_CPUS:-8,10}
-{
- date -u
- git rev-parse HEAD
- git status --short
- uname -srm
- lscpu
- free -m
- uptime
- powerprofilesctl get || true
- echo "Node $node_cpus, PG $pg_cpus, HTTP load $load_cpus"
- node -p '[process.version,process.versions.v8,Error.stackTraceLimit]'
- npm -v
- node_modules/.bin/tsc -v
- npm ls pg pg-pool
- postgres --version
- sha256sum "$tmp/src/index.ts" "$base" src/index.ts "$app" package-lock.json
-} > "$out/environment.txt"
-initdb -D "$tmp/db" -U gasket --auth-local=trust --auth-host=reject --no-locale -E UTF8 --no-sync >&2
-taskset -c "$pg_cpus" pg_ctl -D "$tmp/db" -l "$tmp/server.log" -w -t 30 \
- -o "-h '' -k $tmp -p 5432 -N 12 -c shared_buffers=32MB -c work_mem=2MB -c statement_timeout=5000" start >&2
+allowed=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
+node_cpus=${NODE_CPUS:-$allowed}
+pg_cpus=${PG_CPUS:-$allowed}
+load_cpus=${LOAD_CPUS:-$allowed}
+initdb -D "$tmp/db" -U gasket --auth-local=trust --auth-host=reject --no-locale -E UTF8 --no-sync >/dev/null
+taskset -c "$pg_cpus" pg_ctl -s -D "$tmp/db" -l "$tmp/server.log" -w -t 30 \
+ -o "-h '' -k $tmp -p 5432 -N 12 -c shared_buffers=32MB -c work_mem=2MB -c statement_timeout=5000" start || {
+ cat "$tmp/server.log" >&2
+ exit 1
+}
 isolated(){
  env -i PATH="$PATH" PGHOST="$tmp" PGDATABASE=postgres PGUSER=gasket PGPORT=5432 LOAD_CPUS="$load_cpus" "$@"
 }
-isolated psql -X -v ON_ERROR_STOP=1 -c "create table item (id integer primary key, label text not null);
+isolated psql -X -q -v ON_ERROR_STOP=1 -c "create table item (id integer primary key, label text not null);
  insert into item select i, 'item-' || i from generate_series(1,10000) i; analyze item;"
-sh "$s/thermal.sh" $$ > "$out/thermal.csv" &
 run(){
- echo "$(date -u +%FT%T) $1 $2 $3" >> "$out/stages.txt"
- isolated OFFSET="${OFFSET:-0}" taskset -c "$node_cpus" node "$s/suite.cjs" "$1" "$base" "$2" > "$out/$3.jsonl"
+ echo "Running $1 ($2 rounds)" >&2
+ isolated OFFSET="${OFFSET:-0}" taskset -c "$node_cpus" node "$s/suite.cjs" "$1" "$base" "$2" > "$data/$3.jsonl"
 }
 profile(){
  for limit in 0 1 3 10 100; do
@@ -92,6 +84,13 @@ resources(){
  done > "$out/bursts.jsonl"
 }
 case "$stage" in
+ readme)
+  run core 12 core
+  run rates 4 rates
+  node "$s/summary.cjs" "$tmp/core.jsonl" "$tmp/rates.jsonl" > "$tmp/summary.tsv"
+  node "$s/results.cjs" "$tmp/summary.tsv" > "$out/results.md"
+  cat "$out/results.md"
+  ;;
  all)
   run aa 6 aa
   profile

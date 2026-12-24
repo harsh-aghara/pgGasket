@@ -1,8 +1,0 @@
-{"build":"old","kind":"timeout","style":"promise","n":20,"retained":0,"dropped":0,"ended":0}
-{"build":"old","kind":"timeout","style":"callback","n":20,"retained":20,"dropped":0,"ended":0}
-{"build":"old","kind":"failure","style":"promise","n":20,"retained":0,"dropped":0,"ended":0}
-{"build":"old","kind":"failure","style":"callback","n":20,"retained":20,"dropped":0,"ended":0}
-{"build":"new","kind":"timeout","style":"promise","n":20,"retained":0,"dropped":0,"ended":0}
-{"build":"new","kind":"timeout","style":"callback","n":20,"retained":20,"dropped":0,"ended":0}
-{"build":"new","kind":"failure","style":"promise","n":20,"retained":0,"dropped":0,"ended":0}
-{"build":"new","kind":"failure","style":"callback","n":20,"retained":20,"dropped":0,"ended":0}
