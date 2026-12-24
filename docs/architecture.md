@@ -47,6 +47,8 @@ Calls through the proxy use the raw pool as the receiver. This keeps `pool.query
 
 The promise path chains the upstream fulfillment handler. The callback path forwards the original receiver and arguments with `Reflect.apply`. On success, it substitutes the release hook for pg's `done` argument. Both paths return the original client.
 
+The pool stores up to 16 active checkouts in a dense array. Release finds an entry by its unique ID and moves the last entry into the vacated slot. A seventeenth simultaneous checkout moves all active entries into a Map keyed by ID and a WeakMap keyed by client. The pool keeps those indexes for the rest of its lifetime. Hooks and timers use IDs, so moving an entry never changes which checkout they address.
+
 A release hook clears its checkout ID before calling pg, so a synchronous handoff to a waiting borrower cannot clear the new checkout. A stale release still reaches pg's double-release check. pg assigns a fresh release function per acquisition. For adapters that reuse the method, a weak mapping lets the next hook delegate directly to the original.
 
 If release returns `undefined` after a warning, pg-gasket logs the duration. Errors and custom return values pass through without a note. A release during `onLeak` or warning output takes effect immediately. Only its follow-up message waits for the warning to finish.

@@ -49,6 +49,7 @@ type State = {
 	proxy: PoolLike;
 	config: ResolvedConfig;
 	nextId: number;
+	small: Entry[] | undefined;
 	entries: Map<number, Entry>;
 	clients: WeakMap<ClientLike, number>;
 	ended: boolean;
@@ -167,6 +168,7 @@ function createProxy<T extends object>(pool: T, options?: GasketOptions): T {
 		proxy,
 		config,
 		nextId: 1,
+		small: [],
 		entries: new Map(),
 		clients: new WeakMap(),
 		ended: false
@@ -226,15 +228,8 @@ function acquire(
 	holder?: StackHolder
 ): unknown {
 	const callback = args[0];
-	if (typeof callback === 'function') {
-		args[0] = function gasketCallback(this: unknown, ...values: unknown[]) {
-			const [error, client] = values;
-			if (!error && client) {
-				const release = instrument(client as ClientLike, holder, state);
-				if (release && values.length >= 3) values[2] = release;
-			}
-			return Reflect.apply(callback, this, values);
-		};
+	if (isCallable(callback)) {
+		args[0] = wrapCallback(callback, state, holder);
 		return Reflect.apply(original, state.pool, args);
 	}
 
@@ -254,6 +249,23 @@ function acquire(
 			return client;
 		}
 	]);
+}
+
+/* Keep the consumer callback out of the Promise fulfillment closure.
+ * In particular, an unusual non-function argument may be a large object. */
+function wrapCallback(
+	callback: Callable,
+	state: State,
+	holder: StackHolder | undefined
+): Callable {
+	return function gasketCallback(this: unknown, ...values: unknown[]) {
+		const client = values[1];
+		if (!values[0] && client) {
+			const release = instrument(client as ClientLike, holder, state);
+			if (release && values.length >= 3) values[2] = release;
+		}
+		return Reflect.apply(callback, this, values);
+	};
 }
 
 type Observer = typeof observeRejection;
@@ -361,16 +373,46 @@ function resolveOptions(
 	return Object.freeze(config);
 }
 
+/* Most pools have few simultaneous borrowers. A short dense list avoids
+ * allocating hash table storage on every insert/delete cycle. Promote
+ * once to keep lookup bounded even when the pool grows to the cap. */
+const SMALL_LIMIT = 16;
+
+function checkoutId(state: State, client: ClientLike): number | undefined {
+	if (!state.small) return state.clients.get(client);
+	for (const entry of state.small) {
+		if (entry.client === client) return entry.id;
+	}
+	return undefined;
+}
+
+function track(state: State, entry: Entry): void {
+	if (state.small) {
+		if (state.small.length < SMALL_LIMIT) {
+			state.small.push(entry);
+			return;
+		}
+		for (const active of state.small) {
+			state.entries.set(active.id, active);
+			state.clients.set(active.client, active.id);
+		}
+		state.small = undefined;
+	}
+	state.entries.set(entry.id, entry);
+	state.clients.set(entry.client, entry.id);
+}
+
 function cleanupState(state: State): void {
 	state.ended = true;
-	for (const entry of state.entries.values()) {
-		state.clients.delete(entry.client);
+	for (const entry of state.small?.slice() ?? state.entries.values()) {
+		if (!state.small) state.clients.delete(entry.client);
 		try {
 			if (entry.timer !== undefined) clearTimeout(entry.timer);
 		} catch (error) {
 			runtimeDiagnostic('pool cleanup', error);
 		}
 	}
+	if (state.small) state.small.length = 0;
 	state.entries.clear();
 }
 
@@ -386,7 +428,7 @@ function instrument(
 			throw new TypeError('client.release is not a function');
 		/* Adapters that reuse client.release would otherwise accumulate nested hooks. */
 		const original = originalReleases.get(current);
-		if (original && state.clients.has(client)) return current;
+		if (original && checkoutId(state, client)) return current;
 		const release = original ?? current;
 		const descriptor = Object.getOwnPropertyDescriptor(client, 'release');
 		if (descriptor && descriptor.writable === false)
@@ -441,9 +483,9 @@ function register(
 	holder: StackHolder | undefined
 ): number | undefined {
 	if (state.ended) return undefined;
-	const oldId = state.clients.get(client);
+	const oldId = checkoutId(state, client);
 	if (oldId) clearEntry(state, oldId);
-	if (state.entries.size >= MAX_ENTRIES) {
+	if (!state.small && state.entries.size >= MAX_ENTRIES) {
 		if (!runtimeDiagnostics.has('checkout entry cap'))
 			runtimeDiagnostic(
 				'checkout entry cap',
@@ -457,11 +499,11 @@ function register(
 		client,
 		holder,
 		started: performance.now(),
-		phase: 'waiting'
+		phase: 'waiting',
+		timer: undefined
 	};
-	state.entries.set(id, entry);
 	try {
-		state.clients.set(client, id);
+		track(state, entry);
 		schedule(state, entry, state.config.threshold);
 	} catch (error) {
 		clearEntry(state, id);
@@ -473,11 +515,25 @@ function register(
 
 function clearEntry(state: State, id: number | undefined): Entry | undefined {
 	if (!id) return;
-	const entry = state.entries.get(id);
-	if (!entry) return;
-	state.entries.delete(id);
-	if (state.clients.get(entry.client) === id)
-		state.clients.delete(entry.client);
+	let entry: Entry | undefined;
+	const list = state.small;
+	if (list) {
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].id !== id) continue;
+			entry = list[i];
+			/* Only IDs escape. Remove without a hole or a splice result. */
+			list[i] = list[list.length - 1];
+			list.pop();
+			break;
+		}
+		if (!entry) return;
+	} else {
+		entry = state.entries.get(id);
+		if (!entry) return;
+		state.entries.delete(id);
+		if (state.clients.get(entry.client) === id)
+			state.clients.delete(entry.client);
+	}
 	if (entry.timer !== undefined) clearTimeout(entry.timer);
 	return entry;
 }
@@ -489,6 +545,7 @@ function schedule(state: State, entry: Entry, delay: number): void {
 }
 
 function releaseNote(state: State, id: number, held: number): void {
+	if (state.config.logger === false) return;
 	safeWarn(
 		`pg-gasket: checkout ${id} released after ${held}ms`,
 		state.config.logger
@@ -496,7 +553,9 @@ function releaseNote(state: State, id: number, held: number): void {
 }
 
 function reportLeak(state: State, id: number): void {
-	const entry = state.entries.get(id);
+	const entry = state.small
+		? state.small.find((item) => item.id === id)
+		: state.entries.get(id);
 	if (!entry || entry.phase !== 'waiting') return;
 	/* Even after firing, a timeout can retain the request's AsyncLocalStorage store. */
 	entry.timer = undefined;
@@ -519,17 +578,18 @@ function reportLeak(state: State, id: number): void {
 			runtimeDiagnostic('onLeak callback', error);
 		}
 
-		safeWarn(
-			[
-				'pg-gasket: possible connection leak',
-				`checkout: ${id}`,
-				`held: ${held}ms`,
-				`threshold: ${threshold}ms`,
-				stack || 'stack: unavailable',
-				`pool: total=${total ?? 'unavailable'}, idle=${idle ?? 'unavailable'}, waiting=${waiting ?? 'unavailable'}`
-			].join('\n'),
-			logger
-		);
+		if (logger !== false)
+			safeWarn(
+				[
+					'pg-gasket: possible connection leak',
+					`checkout: ${id}`,
+					`held: ${held}ms`,
+					`threshold: ${threshold}ms`,
+					stack || 'stack: unavailable',
+					`pool: total=${total ?? 'unavailable'}, idle=${idle ?? 'unavailable'}, waiting=${waiting ?? 'unavailable'}`
+				].join('\n'),
+				logger
+			);
 		entry.phase = 'warned';
 		/* A release inside onLeak must not log its follow-up before the warning. */
 		if (entry.releasedAfter !== undefined)

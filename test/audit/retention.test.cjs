@@ -231,3 +231,51 @@ test('a shared pending promise has one observer per category and hooks keep thei
 		]
 	);
 });
+
+test(
+	'pending fulfillment does not pin an unused object argument',
+	gc,
+	async () => {
+		let complete;
+		const pending = new Promise((resolve) => {
+			complete = resolve;
+		});
+		const pool = wrapPool({
+			connect() {
+				return pending;
+			}
+		});
+		function start() {
+			const arg = {};
+			return { ref: new WeakRef(arg), promise: pool.connect(arg) };
+		}
+		const { ref, promise } = start();
+		assert.equal(await survivors([ref]), 0);
+		complete({ release() {} });
+		(await promise).release();
+	}
+);
+
+test(
+	'saved releases retain no synthetic clients after shutdown',
+	gc,
+	async () => {
+		for (const count of [4, 32]) {
+			const refs = [];
+			const saved = [];
+			const pool = wrapPool({
+				async connect() {
+					const client = { release() {} };
+					refs.push(new WeakRef(client));
+					return client;
+				},
+				end() {}
+			});
+			for (let i = 0; i < count; i++)
+				saved.push((await pool.connect()).release);
+			pool.end();
+			assert.equal(await survivors(refs), 0);
+			for (const release of saved) release();
+		}
+	}
+);

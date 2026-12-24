@@ -147,3 +147,144 @@ test('a reused release method never accumulates nested hooks', async () => {
 	for (let i = 0; i < 20_000; i++) (await pool.connect()).release();
 	assert.equal(releases, 20_000);
 });
+
+test('out-of-order release and stale timers across the active list boundary', async (t) => {
+	let now = 0;
+	t.mock.method(clock, 'now', () => now);
+	const timers = [];
+	t.mock.method(globalThis, 'setTimeout', (fire) => {
+		const timer = { fire, unref() {} };
+		timers.push(timer);
+		return timer;
+	});
+	t.mock.method(globalThis, 'clearTimeout', (timer) => {
+		timer.canceled = true;
+	});
+	const warnings = [];
+	const messages = [];
+	const clients = Array.from({ length: 24 }, () => ({ release() {} }));
+	const pool = wrapPool(
+		{
+			connect(i) {
+				const client = clients[i];
+				client.release = () => {};
+				return Promise.resolve(client);
+			},
+			end() {}
+		},
+		{
+			threshold: 1.5,
+			onLeak: (info) => warnings.push(info.id),
+			logger: (m) => messages.push(m)
+		}
+	);
+	const live = new Map();
+	async function take(i) {
+		const client = await pool.connect(i);
+		live.set(i, { id: timers.length, release: client.release });
+	}
+	for (let i = 0; i < 16; i++) await take(i);
+	const stale = live.get(3).release;
+	stale();
+	await take(3);
+	await take(17);
+	stale();
+	// Replacing a release while still tracked invalidates the old ID too.
+	const superseded = live.get(15).release;
+	await take(15);
+	superseded();
+	let seed = 174;
+	for (let i = 0; i < 300; i++) {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		const k = seed % clients.length;
+		if (live.has(k) && seed % 3) {
+			live.get(k).release();
+			live.delete(k);
+		} else await take(k);
+	}
+	const expected = Array.from(live.values(), (v) => v.id).sort((a, b) => a - b);
+	now = 2;
+	for (const [i, timer] of timers.entries()) {
+		assert.equal(!timer.canceled, expected.includes(i + 1));
+		timer.fire();
+		timer.fire();
+	}
+	assert.deepEqual(warnings, expected);
+	for (const { release } of live.values()) release();
+	assert.equal(messages.length, 2 * expected.length);
+	await take(0);
+	pool.end();
+	assert.equal(timers.at(-1).canceled, true);
+	now = 5;
+	timers.at(-1).fire();
+	assert.deepEqual(warnings, expected);
+});
+
+test('simultaneous timers keep each borrower context across promotion', async () => {
+	const { AsyncLocalStorage } = require('node:async_hooks');
+	const storage = new AsyncLocalStorage();
+	const seen = [];
+	const pool = wrapPool(
+		{ connect: async () => ({ release() {} }), end() {} },
+		{
+			threshold: 2.5,
+			logger: false,
+			onLeak({ id, held, stack }) {
+				seen.push({ id, held, stack, context: storage.getStore() });
+			}
+		}
+	);
+	const clients = await Promise.all(
+		Array.from({ length: 32 }, (_, i) =>
+			storage.run(i + 1, () => pool.connect())
+		)
+	);
+	await delay(40);
+	for (const client of clients) client.release();
+	pool.end();
+	assert.equal(seen.length, 32);
+	assert.equal(new Set(seen.map((e) => e.id)).size, 32);
+	for (const event of seen) {
+		assert.equal(event.id, event.context);
+		assert.ok(event.held >= 2);
+		assert.match(event.stack, /lifecycle\.test\.cjs/);
+	}
+	storage.disable();
+});
+
+test('a warning can promote the registry, release and shut down reentrantly', (t) => {
+	const fire = require('../fixtures/checkout-clock.cjs')(t);
+	const messages = [];
+	const pool = wrapPool(
+		{
+			connect(cb) {
+				const client = { release() {} };
+				return cb(null, client, client.release, 123);
+			},
+			end() {}
+		},
+		{
+			logger: (m) => messages.push(m),
+			onLeak() {
+				for (let i = 0; i < 16; i++) borrow();
+				first();
+				pool.end();
+			}
+		}
+	);
+	function borrow() {
+		return pool.connect(function (error, client, done, extra) {
+			assert.ifError(error);
+			assert.equal(done, client.release);
+			assert.equal(arguments.length, 4);
+			assert.equal(extra, 123);
+			return done;
+		});
+	}
+	const first = borrow();
+	fire();
+	fire();
+	assert.equal(messages.length, 2);
+	assert.match(messages[0], /checkout: 1/);
+	assert.match(messages[1], /checkout 1 released/);
+});

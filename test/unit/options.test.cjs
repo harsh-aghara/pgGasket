@@ -51,3 +51,31 @@ test('normalizes invalid logger and onLeak options with diagnostics', () => {
 		messages.some((message) => /onLeak must be a function/.test(message))
 	);
 });
+
+test('throwing option getters fall back without suppressing structured warnings', async (t) => {
+	const fire = require('../fixtures/checkout-clock.cjs')(t);
+	const diagnostics = [];
+	console.warn = (message) => diagnostics.push(message);
+	const leaks = [];
+	const pool = wrapPool(new MockPool(), {
+		get threshold() {
+			throw new Error('unavailable');
+		},
+		get sampleRate() {
+			throw new Error('unavailable');
+		},
+		logger: false,
+		onLeak(info) {
+			leaks.push(info);
+		}
+	});
+	const client = await pool.connect();
+	fire();
+	client.release();
+	assert.equal(leaks.length, 1);
+	assert.equal(leaks[0].threshold, 5000);
+	assert.match(leaks[0].stack, /options\.test\.cjs/);
+	assert.deepEqual(diagnostics, [
+		'pg-gasket: internal configuration failure (Error)'
+	]);
+});
