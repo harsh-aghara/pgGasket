@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="318" viewBox="0 0 800 318" role="img" aria-labelledby="title desc">
+  <title id="title">Node CPU time per warm checkout and release</title>
+  <desc id="desc">Single caller, no SQL. Median CPU in microseconds across four local rounds at 0%, 1%, 5%, 10%, 25%, 50% and 100% stack sampling was 5.084, 5.271, 5.451, 6.123, 6.917, 8.588 and 11.667 respectively. Raw pg took 3.235 microseconds.</desc>
+  <rect width="800" height="318" rx="12" fill="#f5f8fc"/>
+  <g font-family="DejaVu Sans, sans-serif" font-size="16" fill="#142d48">
+    <text x="26" y="35" font-size="21" font-weight="bold">Node CPU per checkout and release (µs)</text>
+    <text x="772" y="34" text-anchor="end" fill="#445a72">Lower is better</text>
+    <path d="M54 66H754 M54 114H754 M54 162H754 M54 210H754 M54 258H754" stroke="#cedae6"/>
+    <g fill="#445a72" text-anchor="end">
+      <text x="42" y="72">12</text>
+      <text x="42" y="120">9</text>
+      <text x="42" y="168">6</text>
+      <text x="42" y="216">3</text>
+      <text x="42" y="264">0</text>
+    </g>
+    <path d="M54 206.24H754" stroke="#61758b" stroke-width="2" stroke-dasharray="6 5"/>
+    <text x="754" y="231" text-anchor="end" fill="#445a72">Raw pg · 3.24 µs</text>
+    <polyline points="54,176.66 61,173.66 89,170.78 124,160.03 229,147.33 404,120.59 754,71.33" stroke="#305ac2" stroke-width="3" fill="none"/>
+    <g fill="#305ac2" stroke="#fff" stroke-width="1.5">
+      <circle cx="54" cy="176.66" r="4.5"/>
+      <circle cx="61" cy="173.66" r="4.5"/>
+      <circle cx="89" cy="170.78" r="4.5"/>
+      <circle cx="124" cy="160.03" r="5"/>
+      <circle cx="229" cy="147.33" r="5"/>
+      <circle cx="404" cy="120.59" r="5"/>
+      <circle cx="754" cy="71.33" r="5"/>
+    </g>
+    <g fill="#234cae" font-weight="bold" text-anchor="middle">
+      <text x="56" y="151">5.08</text>
+      <text x="124" y="142">6.12</text>
+      <text x="229" y="131">6.92</text>
+      <text x="404" y="104">8.59</text>
+      <text x="754" y="100" text-anchor="end">11.67</text>
+    </g>
+    <g text-anchor="middle" fill="#445a72">
+      <text x="54" y="280">0%</text>
+      <text x="124" y="280">10%</text>
+      <text x="229" y="280">25%</text>
+      <text x="404" y="280">50%</text>
+      <text x="579" y="280">75%</text>
+      <text x="754" y="280">100%</text>
+      <text x="404" y="305" fill="#142d48" font-weight="bold">Stack sampling rate</text>
+    </g>
+  </g>
+</svg>

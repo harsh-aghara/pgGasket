@@ -1,0 +1,25 @@
+{"node":"v18.20.8","limit":0,"frames":[]}
+{"node":"v18.20.8","limit":1,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)"]}
+{"node":"v18.20.8","limit":3,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)"]}
+{"node":"v18.20.8","limit":10,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)","    at run (./scripts/performance/frames.cjs:22:24)"]}
+{"node":"v18.20.8","limit":100,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)","    at run (./scripts/performance/frames.cjs:22:24)"]}
+{"node":"v20.20.2","limit":0,"frames":[]}
+{"node":"v20.20.2","limit":1,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)"]}
+{"node":"v20.20.2","limit":3,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)"]}
+{"node":"v20.20.2","limit":10,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)","    at run (./scripts/performance/frames.cjs:22:24)"]}
+{"node":"v20.20.2","limit":100,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)","    at run (./scripts/performance/frames.cjs:22:24)"]}
+{"node":"v24.22.3","limit":0,"frames":[]}
+{"node":"v24.22.3","limit":1,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)"]}
+{"node":"v24.22.3","limit":3,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)"]}
+{"node":"v24.22.3","limit":10,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)","    at run (./scripts/performance/frames.cjs:22:24)"]}
+{"node":"v24.22.3","limit":100,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)","    at run (./scripts/performance/frames.cjs:22:24)"]}
+{"node":"v26.15.1","limit":0,"frames":[]}
+{"node":"v26.15.1","limit":1,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)"]}
+{"node":"v26.15.1","limit":3,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)"]}
+{"node":"v26.15.1","limit":10,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)","    at run (./scripts/performance/frames.cjs:22:24)"]}
+{"node":"v26.15.1","limit":100,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)","    at run (./scripts/performance/frames.cjs:22:24)"]}
+{"node":"v22.23.5","limit":0,"frames":[]}
+{"node":"v22.23.5","limit":1,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)"]}
+{"node":"v22.23.5","limit":3,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)"]}
+{"node":"v22.23.5","limit":10,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)","    at run (./scripts/performance/frames.cjs:22:24)"]}
+{"node":"v22.23.5","limit":100,"frames":["    at checkout (./scripts/performance/frames.cjs:5:14)","    at middle (./scripts/performance/frames.cjs:8:9)","    at origin (./scripts/performance/frames.cjs:11:9)","    at run (./scripts/performance/frames.cjs:22:24)"]}

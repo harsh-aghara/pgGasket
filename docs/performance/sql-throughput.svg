@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="296" viewBox="0 0 800 296" role="img" aria-labelledby="title desc">
+  <title id="title">SQL throughput relative to raw pg</title>
+  <desc id="desc">Median throughput across 12 local rounds with four callers and four warm clients. Default monitoring retained 73.0% of raw indexed read throughput and 82.9% of transaction throughput. With stack capture disabled it retained 90.3% and 88.2% respectively.</desc>
+  <rect width="800" height="296" rx="12" fill="#f5f8fc"/>
+  <g font-family="DejaVu Sans, sans-serif" font-size="16" fill="#142d48">
+    <text x="26" y="35" font-size="21" font-weight="bold">SQL throughput relative to raw pg</text>
+    <text x="772" y="34" text-anchor="end" fill="#445a72">Higher is better</text>
+    <g font-weight="bold">
+      <text x="26" y="78">Indexed reads</text>
+      <text x="26" y="190">Read-only transactions</text>
+    </g>
+    <g text-anchor="end">
+      <text x="231" y="105">Raw pg</text>
+      <text x="231" y="132">Default</text>
+      <text x="231" y="159">No stacks</text>
+      <text x="231" y="216">Raw pg</text>
+      <text x="231" y="243">Default</text>
+      <text x="231" y="270">No stacks</text>
+    </g>
+    <path d="M26 51H774" stroke="#cedae6"/>
+    <g stroke-width="16">
+      <path d="M248 99h440 M248 210h440" stroke="#61758b"/>
+      <path d="M248 126h321.19 M248 237h364.81" stroke="#305ac2"/>
+      <path d="M248 153h397.51 M248 264h388.15" stroke="#008475"/>
+    </g>
+    <g text-anchor="end" font-weight="bold">
+      <text x="774" y="105">100%</text>
+      <text x="774" y="132" fill="#234cae">73.0%</text>
+      <text x="774" y="159" fill="#006b60">90.3%</text>
+      <text x="774" y="216">100%</text>
+      <text x="774" y="243" fill="#234cae">82.9%</text>
+      <text x="774" y="270" fill="#006b60">88.2%</text>
+    </g>
+  </g>
+</svg>
